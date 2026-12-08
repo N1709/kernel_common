@@ -7,7 +7,8 @@ on:
 
 jobs:
   # experimental: full bootable Image + whyred DTB with the display path
-  # forced built-in (see arch/arm64/configs/whyred.config).
+  # built in (base: arch/arm64/configs/vendor/sdm660_defconfig, then the
+  # vendor/xiaomi fragments).
   whyred:
     if: github.ref_name == 'experimental' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
@@ -22,8 +23,10 @@ jobs:
 
       - name: Configure
         run: |
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
-          scripts/kconfig/merge_config.sh -m .config arch/arm64/configs/whyred.config
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- vendor/sdm660_defconfig
+          scripts/kconfig/merge_config.sh -m .config \
+            arch/arm64/configs/vendor/xiaomi/sdm660.config \
+            arch/arm64/configs/vendor/xiaomi/whyred.config
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
           grep -E "^CONFIG_DRM_MSM=|^CONFIG_DRM_PANEL_TIANMA_TD4310=|^CONFIG_BACKLIGHT_QCOM_WLED=" .config
 
