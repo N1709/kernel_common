@@ -156,6 +156,22 @@ static int td4310_prepare(struct drm_panel *panel)
 		return ret;
 	}
 
+	/*
+	 * Bring-up: light the panel as soon as it is prepared.  The WLED
+	 * driver leaves the backlight at brightness 0 after probe, and the
+	 * vendor QTI lights HAL does not know the mainline backlight device,
+	 * so without this the screen stays dark even though the display
+	 * pipeline is running.
+	 */
+	if (ctx->panel.backlight) {
+		struct backlight_device *bl = ctx->panel.backlight;
+
+		if (!bl->props.brightness)
+			bl->props.brightness = bl->props.max_brightness / 2;
+		backlight_enable(bl);
+		backlight_update_status(bl);
+	}
+
 	ctx->prepared = true;
 	return 0;
 }
@@ -172,6 +188,11 @@ static int td4310_unprepare(struct drm_panel *panel)
 	ret = td4310_off(ctx);
 	if (ret < 0)
 		dev_err(dev, "Failed to un-initialize panel: %d\n", ret);
+
+	if (ctx->panel.backlight) {
+		backlight_disable(ctx->panel.backlight);
+		backlight_update_status(ctx->panel.backlight);
+	}
 
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	usleep_range(15000, 16000);
