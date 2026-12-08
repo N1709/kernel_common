@@ -1,0 +1,63 @@
+name: build
+
+on:
+  push:
+    branches: [ experimental, main ]
+  workflow_dispatch:
+
+jobs:
+  # experimental: full bootable Image + whyred DTB with the display path
+  # forced built-in (see arch/arm64/configs/whyred.config).
+  whyred:
+    if: github.ref_name == 'experimental' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu bc bison flex libssl-dev libelf-dev
+
+      - name: Configure
+        run: |
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          scripts/kconfig/merge_config.sh -m .config arch/arm64/configs/whyred.config
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          grep -E "^CONFIG_DRM_MSM=|^CONFIG_DRM_PANEL_TIANMA_TD4310=|^CONFIG_BACKLIGHT_QCOM_WLED=" .config
+
+      - name: Build Image and whyred DTB
+        run: |
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" \
+            Image qcom/sdm636-xiaomi-whyred.dtb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: whyred-kernel
+          path: |
+            arch/arm64/boot/Image
+            arch/arm64/boot/dts/qcom/sdm636-xiaomi-whyred.dtb
+
+  # main only takes proven code: plain baseline build of the shared tree.
+  baseline:
+    if: github.ref_name == 'main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu bc bison flex libssl-dev libelf-dev
+
+      - name: Build Image
+        run: |
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" Image
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: baseline-kernel
+          path: arch/arm64/boot/Image
