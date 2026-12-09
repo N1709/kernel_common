@@ -192,6 +192,124 @@
 	status = "okay";
 };
 
+/*
+ * KGSL: the downstream 3D driver (ported from msm-4.19 by the moto-sdm660
+ * 6.12 tree).  The DRM adreno node above stays disabled; KGSL owns the GPU.
+ * Adreno 509 reports the A512 chipid and shares its zap firmware.
+ */
+&{/soc} {
+	msm_gpu: qcom,kgsl-3d0@5000000 {
+		label = "kgsl-3d0";
+		compatible = "qcom,kgsl-3d0", "qcom,kgsl-3d";
+		reg = <0x05000000 0x40000>, <0x00780000 0x6220>;
+		reg-names = "kgsl_3d0_reg_memory", "qfprom_memory";
+		interrupts = <GIC_SPI 300 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "kgsl_3d0_irq";
+
+		qcom,chipid = <0x05010200>;
+		qcom,initial-pwrlevel = <1>;
+		qcom,idle-timeout = <80>;
+		qcom,highest-bank-bit = <14>;
+		qcom,snapshot-size = <1048576>;
+		qcom,gpu-quirk-dp2clockgating-disable;
+		qcom,gpu-quirk-lmloadkill-disable;
+
+		clocks = <&gpucc GPUCC_GFX3D_CLK>,
+			 <&gcc GCC_GPU_CFG_AHB_CLK>,
+			 <&gpucc GPUCC_RBBMTIMER_CLK>,
+			 <&gcc GCC_GPU_BIMC_GFX_CLK>,
+			 <&gcc GCC_BIMC_GFX_CLK>,
+			 <&gpucc GPUCC_RBCPR_CLK>;
+		clock-names = "core_clk", "iface_clk", "rbbmtimer_clk",
+			      "mem_clk", "alt_mem_iface_clk", "rbcpr_clk";
+
+		power-domains = <&gpucc GPU_CX_GDSC>, <&gpucc GPU_GX_GDSC>,
+				<&rpmpd SDM660_VDDCX>, <&rpmpd SDM660_VDDMX>;
+		power-domain-names = "cx", "gx", "vddcx", "vddmx";
+
+		interconnects = <&bimc MASTER_OXILI &bimc SLAVE_EBI>;
+		interconnect-names = "gpu_icc_path";
+		qcom,bus-table-ddr = <0 400000 600000 800000 1200000 1648000
+				      2188000 2724000 3072000 4068000 5184000
+				      5412000 6220000 7216000>;
+
+		zap-shader {
+			memory-region = <&zap_shader_region>;
+		};
+
+		/* Bring-up: 430 MHz ceiling, well inside the 4.4 OPP table. */
+		qcom,gpu-pwrlevels {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			compatible = "qcom,gpu-pwrlevels";
+
+			qcom,gpu-pwrlevel@0 {
+				reg = <0>;
+				qcom,gpu-freq = <430000000>;
+				qcom,level = <0>;
+				qcom,bus-freq = <6>;
+				qcom,bus-min = <5>;
+				qcom,bus-max = <8>;
+			};
+
+			qcom,gpu-pwrlevel@1 {
+				reg = <1>;
+				qcom,gpu-freq = <370000000>;
+				qcom,level = <0>;
+				qcom,bus-freq = <5>;
+				qcom,bus-min = <4>;
+				qcom,bus-max = <7>;
+			};
+
+			qcom,gpu-pwrlevel@2 {
+				reg = <2>;
+				qcom,gpu-freq = <266000000>;
+				qcom,level = <0>;
+				qcom,bus-freq = <3>;
+				qcom,bus-min = <3>;
+				qcom,bus-max = <6>;
+			};
+
+			qcom,gpu-pwrlevel@3 {
+				reg = <3>;
+				qcom,gpu-freq = <160000000>;
+				qcom,level = <0>;
+				qcom,bus-freq = <3>;
+				qcom,bus-min = <3>;
+				qcom,bus-max = <5>;
+			};
+
+			qcom,gpu-pwrlevel@4 {
+				reg = <4>;
+				qcom,gpu-freq = <19200000>;
+				qcom,level = <0>;
+				qcom,bus-freq = <0>;
+				qcom,bus-min = <0>;
+				qcom,bus-max = <0>;
+			};
+		};
+	};
+
+	kgsl_msm_iommu: qcom,kgsl-iommu@5040000 {
+		compatible = "qcom,kgsl-smmu-v2";
+		reg = <0x05040000 0x10000>;
+		qcom,protect = <0x40000 0x10000>;
+		qcom,micro-mmu-control = <0x6000>;
+		clocks = <&gcc GCC_GPU_CFG_AHB_CLK>,
+			 <&gcc GCC_GPU_BIMC_GFX_CLK>,
+			 <&gcc GCC_BIMC_GFX_CLK>;
+		clock-names = "iface_clk", "mem_clk", "alt_mem_iface_clk";
+		qcom,secure_align_mask = <0xfff>;
+
+		gfx3d_user: gfx3d_user {
+			compatible = "qcom,smmu-kgsl-cb";
+			label = "gfx3d_user";
+			iommus = <&kgsl_smmu 0>;
+			qcom,gpu-offset = <0x48000>;
+		};
+	};
+};
+
 &kgsl_smmu {
 	/* Leave the context banks the bootloader set up for the splash alone */
 	qcom,skip-init;
