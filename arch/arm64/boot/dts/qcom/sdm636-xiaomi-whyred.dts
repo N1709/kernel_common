@@ -311,13 +311,10 @@
 };
 
 &kgsl_smmu {
-	/* Leave the context banks the bootloader set up for the splash alone */
-	qcom,skip-init;
 	status = "okay";
 };
 
 &mmss_smmu {
-	qcom,skip-init;
 	status = "okay";
 };
 
