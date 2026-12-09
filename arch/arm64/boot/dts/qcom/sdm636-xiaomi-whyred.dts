@@ -20,6 +20,8 @@
 #include <dt-bindings/input/gpio-keys.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 
+/delete-node/ &zap_shader_region;
+
 / {
 	model = "Xiaomi Redmi Note 5 Pro";
 	compatible = "xiaomi,whyred", "qcom,sdm636";
@@ -109,6 +111,13 @@
 			reg = <0x0 0x9d400000 0x0 (1080 * 2160 * 4)>;
 			no-map;
 		};
+
+		/* Downstream loads the Adreno zap shader here (a512_zap). */
+		zap_shader_region: gpu-zap-mem@fbc00000 {
+			compatible = "shared-dma-pool";
+			reg = <0x0 0xfbc00000 0x0 0x2000>;
+			no-map;
+		};
 	};
 
 	vph_pwr: vph-pwr-regulator {
@@ -127,8 +136,7 @@
  * 430 MHz, not the 775 MHz of the Adreno 512 table in sdm630.dtsi.
  */
 &adreno_gpu {
-	/* TEMP: isolate GPU from DRM bring-up; re-enable with stock 4.4 OPP/zap */
-	status = "disabled";
+	status = "okay";
 
 	opp-table {
 		/delete-node/ opp-775000000;
@@ -146,7 +154,7 @@
 
 	zap-shader {
 		memory-region = <&zap_shader_region>;
-		firmware-name = "qcom/a512_zap.mdt";
+		firmware-name = "a512_zap.mdt";
 	};
 };
 
