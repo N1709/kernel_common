@@ -333,6 +333,12 @@
 };
 
 &mmss_smmu {
+	/*
+	 * Keep the bootloader display SMMU configuration, exactly as the
+	 * exp21 DRM baseline does.  Only the GPU SMMU is reinitialised for
+	 * KGSL; touching the display SMMU here regressed the panel.
+	 */
+	qcom,skip-init;
 	status = "okay";
 };
 
