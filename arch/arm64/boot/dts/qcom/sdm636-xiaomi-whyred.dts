@@ -138,6 +138,16 @@
 &adreno_gpu {
 	status = "okay";
 
+	/*
+	 * The inherited qfprom speed-bin cell reads 0x5a on whyred, and
+	 * a5xx's check_speed_bin() turns that into 1 << 90 (UB) before
+	 * dev_pm_opp_set_supported_hw(), which filters out every OPP.
+	 * Only the 430 MHz OPP is exposed, so let the driver use its
+	 * 0x80 fallback: 0x80 & 0xff != 0.
+	 */
+	/delete-property/ nvmem-cells;
+	/delete-property/ nvmem-cell-names;
+
 	opp-table {
 		/delete-node/ opp-775000000;
 		/delete-node/ opp-647000000;
