@@ -23,8 +23,8 @@
 	#size-cells = <2>;
 
 	aliases {
-		mmc1 = &sdhc_1;
-		mmc2 = &sdhc_2;
+		mmc0 = &sdhc_1;
+		mmc1 = &sdhc_2;
 	};
 
 	chosen { };
@@ -320,7 +320,7 @@
 		};
 	};
 
-	firmware {
+	firmware: firmware {
 		scm {
 			compatible = "qcom,scm-msm8998", "qcom,scm";
 		};
@@ -556,7 +556,7 @@
 		};
 	};
 
-	soc@0 {
+	soc {
 		#address-cells = <1>;
 		#size-cells = <1>;
 		ranges = <0 0 0 0xffffffff>;
@@ -591,8 +591,8 @@
 			};
 
 			gpu_speed_bin: gpu-speed-bin@41a0 {
-				reg = <0x41a2 0x1>;
-				bits = <5 7>;
+				reg = <0x41a2 0x2>;
+				bits = <5 8>;
 			};
 		};
 
@@ -1364,7 +1364,7 @@
 			status = "disabled";
 		};
 
-		sdhc_2: mmc@c084000 {
+		sdhc_2: sdhci@c084000 {
 			compatible = "qcom,sdm630-sdhci", "qcom,sdhci-msm-v5";
 			reg = <0x0c084000 0x1000>;
 			reg-names = "hc";
@@ -1417,7 +1417,7 @@
 			};
 		};
 
-		sdhc_1: mmc@c0c4000 {
+		sdhc_1: sdhci@c0c4000 {
 			compatible = "qcom,sdm630-sdhci", "qcom,sdhci-msm-v5";
 			reg = <0x0c0c4000 0x1000>,
 			      <0x0c0c5000 0x1000>,
@@ -2341,6 +2341,14 @@
 			reg = <0x17911000 0x1000>;
 
 			#mbox-cells = <1>;
+		};
+
+		watchdog@17817000 {
+			compatible = "qcom,kpss-wdt";
+			reg = <0x17817000 0x1000>;
+			interrupts = <GIC_SPI 3 IRQ_TYPE_EDGE_RISING>;
+			clocks = <&sleep_clk>;
+			clock-names = "sleep";
 		};
 
 		timer@17920000 {

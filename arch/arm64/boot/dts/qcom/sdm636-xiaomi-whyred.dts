@@ -36,6 +36,14 @@
 
 		stdout-path = "serial0:115200n8";
 
+		/*
+		 * Bootloader cont-splash buffer.  Keep the memory reserved so the
+		 * kernel never allocates over it, but do not register simplefb:
+		 * with fbcon on this buffer the console only appears if the
+		 * bootloader scanout is still alive, which hid the real DRM state
+		 * during the first bring-up boots.  DRM must own fb0 so fbcon
+		 * output proves the MDP5/DSI/panel pipeline is working.
+		 */
 		framebuffer0: framebuffer@9d400000 {
 			compatible = "simple-framebuffer";
 			reg = <0 0x9d400000 0 (1080 * 2160 * 4)>;
@@ -43,6 +51,7 @@
 			height = <2160>;
 			stride = <(1080 * 4)>;
 			format = "a8r8g8b8";
+			status = "disabled";
 		};
 	};
 
@@ -118,7 +127,8 @@
  * 430 MHz, not the 775 MHz of the Adreno 512 table in sdm630.dtsi.
  */
 &adreno_gpu {
-	status = "okay";
+	/* TEMP: isolate GPU from DRM bring-up; re-enable with stock 4.4 OPP/zap */
+	status = "disabled";
 
 	opp-table {
 		/delete-node/ opp-775000000;
@@ -215,6 +225,10 @@
 		vddio-supply = <&vreg_l11a_1p8>;
 		reset-gpios = <&tlmm 53 GPIO_ACTIVE_LOW>;
 		backlight = <&pm660l_wled>;
+
+		pinctrl-0 = <&lcd_reset_active &mdss_te_active>;
+		pinctrl-1 = <&lcd_reset_sleep &mdss_te_sleep>;
+		pinctrl-names = "default", "sleep";
 
 		port {
 			panel_in: endpoint {
@@ -348,6 +362,8 @@
 			regulator-min-microvolt = <2700000>;
 			regulator-max-microvolt = <3125000>;
 			regulator-enable-ramp-delay = <250>;
+			/* QUSB2 PHY vdda-phy-dpdm needs HPM (30 mA). */
+			regulator-allow-set-load;
 		};
 
 		vreg_l8b_3p3: l8 {
@@ -456,6 +472,8 @@
 			regulator-min-microvolt = <1780000>;
 			regulator-max-microvolt = <1950000>;
 			regulator-enable-ramp-delay = <250>;
+			/* Panel VDDIO needs HPM: stock requests 32 mA. */
+			regulator-allow-set-load;
 		};
 
 		vreg_l12a_1p8: l12 {
@@ -563,6 +581,34 @@
 		drive-strength = <16>;
 		bias-pull-up;
 	};
+
+	lcd_reset_active: lcd-reset-active-state {
+		pins = "gpio53";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	lcd_reset_sleep: lcd-reset-sleep-state {
+		pins = "gpio53";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	mdss_te_active: mdss-te-active-state {
+		pins = "gpio59";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	mdss_te_sleep: mdss-te-sleep-state {
+		pins = "gpio59";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
 };
 
 &usb3 {
@@ -577,4 +623,36 @@
 	phy-names = "usb2-phy";
 
 	dr_mode = "peripheral";
+};
+
+/* Android first-stage init reads the system/vendor fstab from DT.  The
+ * stock boot image provides this; without it init exits and the kernel
+ * panics with "Attempted to kill init".
+ */
+&firmware {
+	android {
+		compatible = "android,firmware";
+
+		fstab {
+			compatible = "android,fstab";
+
+			system {
+				compatible = "android,system";
+				dev = "/dev/block/platform/soc/c0c4000.sdhci/by-name/system";
+				type = "ext4";
+				mnt_flags = "ro,barrier=1";
+				fsmgr_flags = "wait";
+				status = "ok";
+			};
+
+			vendor {
+				compatible = "android,vendor";
+				dev = "/dev/block/platform/soc/c0c4000.sdhci/by-name/vendor";
+				type = "ext4";
+				mnt_flags = "ro,barrier=1";
+				fsmgr_flags = "wait";
+				status = "ok";
+			};
+		};
+	};
 };

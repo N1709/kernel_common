@@ -21,6 +21,16 @@
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
 
+/*
+ * Stock 4.4 asks for 32 mA on the panel VDDIO rail before enabling it
+ * (qcom,supply-enable-load = <32000>).  The RPM keeps a PM660 LDO in LPM
+ * until the requested load reaches qcom,hpm-min-load (10 mA); without this
+ * request the panel can trip the LDO over-current protection, which PM660
+ * reports as GP_FAULT0 and turns the phone off.
+ */
+#define TD4310_VDDIO_ENABLE_LOAD_UA	32000
+#define TD4310_VDDIO_DISABLE_LOAD_UA	80
+
 struct td4310 {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
@@ -139,6 +149,13 @@ static int td4310_prepare(struct drm_panel *panel)
 	 * The LCD bias (PM660L LAB/IBB) has no mainline driver yet: it stays
 	 * on as the bootloader left it.
 	 */
+	ret = regulator_set_load(ctx->vddio, TD4310_VDDIO_ENABLE_LOAD_UA);
+	if (ret < 0)
+		dev_warn(dev, "Failed to set vddio load: %d\n", ret);
+	else
+		dev_info(dev, "vddio load set to %d uA\n",
+			 TD4310_VDDIO_ENABLE_LOAD_UA);
+
 	ret = regulator_enable(ctx->vddio);
 	if (ret < 0) {
 		dev_err(dev, "Failed to enable vddio: %d\n", ret);
@@ -152,6 +169,7 @@ static int td4310_prepare(struct drm_panel *panel)
 	if (ret < 0) {
 		dev_err(dev, "Failed to initialize panel: %d\n", ret);
 		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+		regulator_set_load(ctx->vddio, TD4310_VDDIO_DISABLE_LOAD_UA);
 		regulator_disable(ctx->vddio);
 		return ret;
 	}
@@ -196,6 +214,7 @@ static int td4310_unprepare(struct drm_panel *panel)
 
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	usleep_range(15000, 16000);
+	regulator_set_load(ctx->vddio, TD4310_VDDIO_DISABLE_LOAD_UA);
 	regulator_disable(ctx->vddio);
 
 	ctx->prepared = false;

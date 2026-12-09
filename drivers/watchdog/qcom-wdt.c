@@ -278,6 +278,14 @@ static int qcom_wdt_probe(struct platform_device *pdev)
 	wdt->wdd.timeout = min(wdt->wdd.max_timeout, 30U);
 	watchdog_init_timeout(&wdt->wdd, 0, dev);
 
+	dev_info(dev,
+		 "kpss-wdt: EN=%#x STS=%#x BARK=%#x BITE=%#x rate=%lu timeout=%u\n",
+		 readl(wdt_addr(wdt, WDT_EN)),
+		 readl(wdt_addr(wdt, WDT_STS)),
+		 readl(wdt_addr(wdt, WDT_BARK_TIME)),
+		 readl(wdt_addr(wdt, WDT_BITE_TIME)),
+		 wdt->rate, wdt->wdd.timeout);
+
 	/*
 	 * If WDT is already running, call WDT start which
 	 * will stop the WDT, set timeouts as bootloader
@@ -288,6 +296,8 @@ static int qcom_wdt_probe(struct platform_device *pdev)
 		qcom_wdt_start(&wdt->wdd);
 		set_bit(WDOG_HW_RUNNING, &wdt->wdd.status);
 	}
+	dev_info(dev, "kpss-wdt: now running=%d status=%#lx\n",
+		 qcom_wdt_is_running(&wdt->wdd), wdt->wdd.status);
 
 	ret = devm_watchdog_register_device(dev, &wdt->wdd);
 	if (ret)

@@ -197,6 +197,7 @@ struct wled {
 	bool disabled_by_short;
 	bool has_short_detect;
 	bool cabc_disabled;
+	bool ovp_irq_enabled;
 	int short_irq;
 	int ovp_irq;
 
@@ -294,7 +295,11 @@ static void wled_ovp_work(struct work_struct *work)
 {
 	struct wled *wled = container_of(work,
 					 struct wled, ovp_work.work);
-	enable_irq(wled->ovp_irq);
+
+	if (!wled->ovp_irq_enabled) {
+		enable_irq(wled->ovp_irq);
+		wled->ovp_irq_enabled = true;
+	}
 }
 
 static int wled_module_enable(struct wled *wled, int val)
@@ -321,8 +326,11 @@ static int wled_module_enable(struct wled *wled, int val)
 			 */
 			schedule_delayed_work(&wled->ovp_work, HZ / 100);
 		} else {
-			if (!cancel_delayed_work_sync(&wled->ovp_work))
+			cancel_delayed_work_sync(&wled->ovp_work);
+			if (wled->ovp_irq_enabled) {
 				disable_irq(wled->ovp_irq);
+				wled->ovp_irq_enabled = false;
+			}
 		}
 	}
 
@@ -854,10 +862,13 @@ static irqreturn_t wled_ovp_irq_handler(int irq, void *_wled)
 		return IRQ_HANDLED;
 	}
 
-	if (fault_sts & (WLED3_CTRL_REG_OVP_FAULT_BIT |
-		WLED3_CTRL_REG_ILIM_FAULT_BIT))
-		dev_dbg(wled->dev, "WLED OVP fault detected, int_sts=%x fault_sts= %x\n",
-			int_sts, fault_sts);
+	/* Bring-up: make real boost faults visible in the boot log. */
+	if (fault_sts & WLED3_CTRL_REG_ILIM_FAULT_BIT)
+		dev_warn(wled->dev, "WLED ILIM fault, int_sts=%x fault_sts=%x\n",
+			 int_sts, fault_sts);
+	else if (fault_sts & WLED3_CTRL_REG_OVP_FAULT_BIT)
+		dev_info(wled->dev, "WLED OVP fault, int_sts=%x fault_sts=%x\n",
+			 int_sts, fault_sts);
 
 	if (fault_sts & WLED3_CTRL_REG_OVP_FAULT_BIT) {
 		if (wled->wled_auto_detection_required(wled)) {
@@ -865,6 +876,19 @@ static irqreturn_t wled_ovp_irq_handler(int irq, void *_wled)
 			wled_auto_string_detection(wled);
 			mutex_unlock(&wled->lock);
 		}
+	}
+
+	/*
+	 * Mirror the stock driver: mask the OVP IRQ after a real boost fault
+	 * so a persistent fault cannot turn into an interrupt storm.  The
+	 * IRQ is re-armed by wled_ovp_work() 10 ms after the next module
+	 * enable.
+	 */
+	if ((fault_sts & (WLED3_CTRL_REG_OVP_FAULT_BIT |
+			  WLED3_CTRL_REG_ILIM_FAULT_BIT)) &&
+	    wled->ovp_irq_enabled) {
+		disable_irq_nosync(wled->ovp_irq);
+		wled->ovp_irq_enabled = false;
 	}
 
 	return IRQ_HANDLED;
@@ -1612,9 +1636,16 @@ static int wled_configure_ovp_irq(struct wled *wled,
 	if (rc < 0)
 		return rc;
 
-	/* Keep OVP irq disabled until module is enabled */
-	if (!(val & WLED3_CTRL_REG_MOD_EN_MASK))
-		disable_irq(wled->ovp_irq);
+	dev_info(wled->dev, "WLED module %s at probe\n",
+		 (val & WLED3_CTRL_REG_MOD_EN_MASK) ? "enabled" : "disabled");
+
+	/*
+	 * Keep the OVP IRQ disabled until wled_module_enable() schedules the
+	 * deferred enable, even when the bootloader left the WLED running.
+	 * Otherwise the first wled_ovp_work() would enable an IRQ that is
+	 * already enabled and trigger "Unbalanced enable for IRQ".
+	 */
+	disable_irq(wled->ovp_irq);
 
 	return 0;
 }

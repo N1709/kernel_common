@@ -729,8 +729,23 @@ static int qusb2_phy_init(struct phy *phy)
 	unsigned int val = 0;
 	unsigned int clk_scheme;
 	int ret;
+	int i;
 
 	dev_vdbg(&phy->dev, "%s(): Initializing QUSB2 phy\n", __func__);
+
+	/*
+	 * The PM660/PM660L LDOs stay in LPM unless a consumer requests
+	 * enough load.  The vendor QUSB2 PHY driver asks for 30 mA on the
+	 * 1.8 V and 3.125 V rails before enabling them; without that the
+	 * USB PHY can trip the LDO OCP (GP_FAULT0) as soon as the UDC
+	 * connects.
+	 */
+	for (i = 1; i < ARRAY_SIZE(qphy->vregs); i++) {
+		ret = regulator_set_load(qphy->vregs[i].consumer, 30000);
+		if (ret)
+			dev_warn(&phy->dev, "failed to set HPM load on %s: %d\n",
+				 qphy->vregs[i].supply, ret);
+	}
 
 	/* turn on regulator supplies */
 	ret = regulator_bulk_enable(ARRAY_SIZE(qphy->vregs), qphy->vregs);
@@ -876,6 +891,7 @@ poweroff_phy:
 static int qusb2_phy_exit(struct phy *phy)
 {
 	struct qusb2_phy *qphy = phy_get_drvdata(phy);
+	int i;
 
 	/* Disable the PHY */
 	qusb2_setbits(qphy->base, qphy->cfg->regs[QUSB2PHY_PORT_POWERDOWN],
@@ -888,6 +904,10 @@ static int qusb2_phy_exit(struct phy *phy)
 
 	clk_disable_unprepare(qphy->cfg_ahb_clk);
 	clk_disable_unprepare(qphy->iface_clk);
+
+	/* Return the PHY rails to LPM before cutting them off. */
+	for (i = 1; i < ARRAY_SIZE(qphy->vregs); i++)
+		regulator_set_load(qphy->vregs[i].consumer, 0);
 
 	regulator_bulk_disable(ARRAY_SIZE(qphy->vregs), qphy->vregs);
 
