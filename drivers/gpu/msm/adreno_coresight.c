@@ -213,8 +213,9 @@ void adreno_coresight_remove(struct adreno_device *adreno_dev)
 		coresight_unregister(adreno_dev->cx_coresight.dev);
 }
 
-static int funnel_gfx_enable(struct coresight_device *csdev, int inport,
-			 int outport)
+static int funnel_gfx_enable(struct coresight_device *csdev,
+			 struct coresight_connection *in,
+			 struct coresight_connection *out)
 {
 	struct kgsl_device *device = kgsl_get_device(0);
 	struct adreno_device *adreno_dev = ADRENO_DEVICE(device);
@@ -230,7 +231,7 @@ static int funnel_gfx_enable(struct coresight_device *csdev, int inport,
 		goto err;
 
 	/* Now that GPU is up, Call into coresight driver to enable funnel */
-	ret = adreno_dev->funnel_gfx.funnel_ops->link_ops->enable(csdev, inport, outport);
+	ret = adreno_dev->funnel_gfx.funnel_ops->link_ops->enable(csdev, in, out);
 
 	adreno_active_count_put(adreno_dev);
 err:
@@ -238,8 +239,9 @@ err:
 	return ret;
 }
 
-static void funnel_gfx_disable(struct coresight_device *csdev, int inport,
-			   int outport)
+static void funnel_gfx_disable(struct coresight_device *csdev,
+			  struct coresight_connection *in,
+			  struct coresight_connection *out)
 {
 	struct kgsl_device *device = kgsl_get_device(0);
 	struct adreno_device *adreno_dev = ADRENO_DEVICE(device);
@@ -255,7 +257,7 @@ static void funnel_gfx_disable(struct coresight_device *csdev, int inport,
 		goto err;
 
 	/* Now that GPU is up, Call into coresight driver to disable funnel */
-	adreno_dev->funnel_gfx.funnel_ops->link_ops->disable(csdev, inport, outport);
+	adreno_dev->funnel_gfx.funnel_ops->link_ops->disable(csdev, in, out);
 
 	adreno_active_count_put(adreno_dev);
 err:

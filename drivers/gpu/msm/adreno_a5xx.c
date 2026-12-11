@@ -1,4 +1,3 @@
-#include <linux/pm_runtime.h>
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2014-2021, The Linux Foundation. All rights reserved.
@@ -6,9 +5,11 @@
  */
 
 #include <linux/clk/qcom.h>
+#include <linux/pm_runtime.h>
 #include <linux/clk-provider.h>
 #include <linux/delay.h>
 #include <linux/firmware.h>
+#include <linux/io.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/qcom_scm.h>
@@ -20,6 +21,9 @@
 #include "adreno_pm4types.h"
 #include "adreno_trace.h"
 #include "kgsl_trace.h"
+
+/* GPUCC register dump helper (built-in gpucc-sdm660) */
+extern void gpucc_sdm660_dump_now(const char *tag);
 
 static int critical_packet_constructed;
 static unsigned int crit_pkts_dwords;
@@ -1281,12 +1285,115 @@ static bool a5xx_gx_is_on(struct adreno_device *adreno_dev)
 	return gdsc_on && __clk_is_enabled(pwr->grp_clks[0]);
 }
 
+/*
+ * Bring-up instrumentation: log the state of the GPU register bus before
+ * a5xx_start() touches anything.  A dead bus reads back all zeroes, which is
+ * exactly what the CP init failure path reports, so this tells us whether the
+ * GPU ever came out of the GX power domain / reset.
+ */
+
+/*
+ * exp30: touch the GPU through a private ioremap so the result does not
+ * depend on the KGSL regmap.  A write/readback of a known RW register tells
+ * us whether the GPU AHB slave is alive at all.
+ */
+static void a5xx_log_raw_state(struct adreno_device *adreno_dev)
+{
+	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
+	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
+	void __iomem *gpu, *gcc;
+	u32 rbbm = ~0, status3 = ~0, rptr = ~0, wptr = ~0, int0 = ~0;
+	u32 perf = ~0, cp_cntl = ~0, perf_raw = ~0, perf_kgsl = ~0;
+	u32 gcc_ahb = ~0;
+	int i;
+
+	gpu = ioremap(0x5000000, 0x40000);
+	gcc = ioremap(0x100000, 0x100000);
+
+	if (gpu) {
+		rbbm = readl_relaxed(gpu + (A5XX_RBBM_STATUS << 2));
+		status3 = readl_relaxed(gpu + (A5XX_RBBM_STATUS3 << 2));
+		rptr = readl_relaxed(gpu + (A5XX_CP_RB_RPTR << 2));
+		wptr = readl_relaxed(gpu + (A5XX_CP_RB_WPTR << 2));
+		int0 = readl_relaxed(gpu + (A5XX_RBBM_INT_0_STATUS << 2));
+		perf = readl_relaxed(gpu +
+			(A5XX_RBBM_PERFCTR_GPU_BUSY_MASKED << 2));
+		cp_cntl = readl_relaxed(gpu + (A5XX_CP_RB_CNTL << 2));
+
+		writel_relaxed(0xffffffff,
+			gpu + (A5XX_RBBM_PERFCTR_GPU_BUSY_MASKED << 2));
+		wmb();
+		perf_raw = readl_relaxed(gpu +
+			(A5XX_RBBM_PERFCTR_GPU_BUSY_MASKED << 2));
+	}
+
+	if (gcc)
+		gcc_ahb = readl_relaxed(gcc + 0x71004);
+
+	kgsl_regread(device, A5XX_RBBM_PERFCTR_GPU_BUSY_MASKED, &perf_kgsl);
+
+	pr_info("whyred-exp30 raw: rbbm=%08x status3=%08x rptr=%08x wptr=%08x int0=%08x perf=%08x cp_cntl=%08x perf_raw=%08x perf_kgsl=%08x gcc_ahb=%08x\n",
+		rbbm, status3, rptr, wptr, int0, perf, cp_cntl,
+		perf_raw, perf_kgsl, gcc_ahb);
+	pr_info("whyred-exp30 gcc_ahb: en=%d clk_off=%d votes=%08x\n",
+		!!(gcc_ahb & BIT(0)), !!(gcc_ahb & BIT(31)),
+		gcc_ahb & 0xffff0000);
+
+	for (i = 0; i < KGSL_MAX_CLKS; i++) {
+		if (!pwr->grp_clks[i])
+			continue;
+		pr_info("whyred-exp30 clk[%d]: %s rate=%lu on=%d\n", i,
+			__clk_get_name(pwr->grp_clks[i]),
+			clk_get_rate(pwr->grp_clks[i]),
+			__clk_is_enabled(pwr->grp_clks[i]));
+	}
+
+	if (gpu)
+		iounmap(gpu);
+	if (gcc)
+		iounmap(gcc);
+}
+
+static void a5xx_log_start_state(struct adreno_device *adreno_dev)
+{
+	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
+	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
+	unsigned int status, status3, intstatus, hwfault, rptr, wptr;
+	unsigned long core_rate = 0, iface_rate = 0;
+	bool core_on = false, iface_on = false;
+
+	if (pwr->grp_clks[0]) {
+		core_rate = clk_get_rate(pwr->grp_clks[0]);
+		core_on = __clk_is_enabled(pwr->grp_clks[0]);
+	}
+	if (pwr->grp_clks[2]) {
+		iface_rate = clk_get_rate(pwr->grp_clks[2]);
+		iface_on = __clk_is_enabled(pwr->grp_clks[2]);
+	}
+
+	kgsl_regread(device, A5XX_RBBM_STATUS, &status);
+	kgsl_regread(device, A5XX_RBBM_STATUS3, &status3);
+	kgsl_regread(device, A5XX_RBBM_INT_0_STATUS, &intstatus);
+	kgsl_regread(device, A5XX_CP_HW_FAULT, &hwfault);
+	kgsl_regread(device, A5XX_CP_RB_RPTR, &rptr);
+	kgsl_regread(device, A5XX_CP_RB_WPTR, &wptr);
+
+	dev_info(device->dev,
+		 "a5xx start state: core=%lu core_on=%d iface=%lu iface_on=%d gx_on=%d RBBM_STATUS=%08x STATUS3=%08x INT0=%08x CP_RPTR=%x CP_WPTR=%x HWF=%08x\n",
+		 core_rate, core_on, iface_rate, iface_on, adreno_gx_is_on(adreno_dev),
+		 status, status3, intstatus, rptr, wptr, hwfault);
+	a5xx_log_raw_state(adreno_dev);
+	gpucc_sdm660_dump_now("a5xx-start");
+}
+
 static int a5xx_start(struct adreno_device *adreno_dev)
 {
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
 	const struct adreno_a5xx_core *a5xx_core = to_a5xx_core(adreno_dev);
 	unsigned int bit;
 	int ret;
+
+	a5xx_log_start_state(adreno_dev);
 
 	ret = kgsl_mmu_start(device);
 	if (ret)
@@ -1667,6 +1774,12 @@ static int a5xx_microcode_load(struct adreno_device *adreno_dev)
 	struct adreno_firmware *pfp_fw = ADRENO_FW(adreno_dev, ADRENO_FW_PFP);
 	const struct adreno_a5xx_core *a5xx_core = to_a5xx_core(adreno_dev);
 	uint64_t gpuaddr;
+	unsigned int status, status3;
+
+	kgsl_regread(device, A5XX_RBBM_STATUS, &status);
+	kgsl_regread(device, A5XX_RBBM_STATUS3, &status3);
+	dev_info(device->dev, "a5xx microcode load: RBBM_STATUS=%08x STATUS3=%08x\n",
+		 status, status3);
 
 	gpuaddr = pm4_fw->memdesc->gpuaddr;
 	kgsl_regwrite(device, A5XX_CP_PM4_INSTR_BASE_LO,
@@ -1814,30 +1927,8 @@ static int a5xx_send_me_init(struct adreno_device *adreno_dev,
 	if (CP_INIT_MASK & CP_INIT_UCODE_WORKAROUND_MASK)
 		cmds[i++] = _me_init_ucode_workarounds(adreno_dev);
 
-	{
-		extern void payton_kgsl_iommu_dump(struct kgsl_device *, const char *);
-		struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
-		u32 st, rptr, hwf, irq, last[4] = { ~0, ~0, ~0, ~0 };
-		int n;
+	ret = a5xx_ringbuffer_submit(rb, NULL, true);
 
-		payton_kgsl_iommu_dump(device, "before ME_INIT");
-		mdelay(50);
-		ret = a5xx_ringbuffer_submit(rb, NULL, true);
-		for (n = 0; !ret && n < 100; n++) {
-			mdelay(n < 10 ? 1 : 20);
-			kgsl_regread(device, A5XX_RBBM_STATUS, &st);
-			kgsl_regread(device, A5XX_CP_RB_RPTR, &rptr);
-			kgsl_regread(device, A5XX_CP_HW_FAULT, &hwf);
-			kgsl_regread(device, A5XX_RBBM_INT_0_STATUS, &irq);
-			if (st != last[0] || rptr != last[1] || hwf != last[2] || irq != last[3]) {
-				payton_kgsl_iommu_dump(device, "poll");
-				mdelay(30);
-			}
-			last[0] = st; last[1] = rptr; last[2] = hwf; last[3] = irq;
-			if (!(st & 0xfffffffe) && rptr == rb->_wptr)
-				break;
-		}
-	}
 	if (!ret) {
 		ret = adreno_spin_idle(adreno_dev, 2000);
 		if (ret)

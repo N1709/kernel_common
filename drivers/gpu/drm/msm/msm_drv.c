@@ -1027,6 +1027,15 @@ static int add_gpu_components(struct device *dev,
 {
 	struct device_node *np;
 
+	/*
+	 * With CONFIG_QCOM_KGSL the GPU is owned by KGSL, which is not a DRM
+	 * component.  Adding the KGSL node to the component match would keep
+	 * the display master from ever binding, so only wait for a GPU when
+	 * freedreno (CONFIG_DRM_MSM_GPU) drives it.
+	 */
+	if (!IS_ENABLED(CONFIG_DRM_MSM_GPU))
+		return 0;
+
 	np = of_find_matching_node(NULL, msm_gpu_match);
 	if (!np)
 		return 0;

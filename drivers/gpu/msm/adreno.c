@@ -99,6 +99,8 @@ int adreno_get_firmware(struct adreno_device *adreno_dev,
 		memcpy(firmware->memdesc->hostptr, &fw->data[4], fw->size - 4);
 		firmware->size = (fw->size - 4) / sizeof(u32);
 		firmware->version = get_ucode_version((u32 *)fw->data);
+		dev_info(device->dev, "firmware %s: %zu bytes, ucode version %#x\n",
+			 fwfile, fw->size, firmware->version);
 	}
 
 	release_firmware(fw);
@@ -3429,15 +3431,6 @@ static int adreno_gpu_clock_set(struct kgsl_device *device, u32 pwrlevel)
 	ret = clk_set_rate(pwr->grp_clks[0], pl->gpu_freq);
 	if (ret)
 		dev_err(device->dev, "GPU clk freq set failure: %d\n", ret);
-
-	/* DEBUG (payton): what the GPU clock really runs at */
-	{
-		static int n;
-		struct clk *c = pwr->grp_clks[0];
-		struct clk *p = clk_get_parent(c);
-		struct clk *pp = p ? clk_get_parent(p) : NULL;
-
-	}
 
 	return ret;
 }

@@ -803,17 +803,6 @@ static u32 KGSL_IOMMU_GET_CTX_REG(struct kgsl_iommu_context *ctx, u32 offset)
 static int kgsl_iommu_get_gpuaddr(struct kgsl_pagetable *pagetable,
 		struct kgsl_memdesc *memdesc);
 
-/* DEBUG (payton): dump the GPU user context bank */
-void payton_kgsl_iommu_dump(struct kgsl_device *device, const char *tag)
-{
-	struct kgsl_iommu *iommu = KGSL_IOMMU(device);
-	struct kgsl_iommu_context *ctx = &iommu->user_context;
-
-	if (!ctx->domain || ctx->cb_num < 0) {
-		return;
-	}
-}
-
 static void kgsl_iommu_map_secure_global(struct kgsl_mmu *mmu,
 		struct kgsl_memdesc *memdesc)
 {

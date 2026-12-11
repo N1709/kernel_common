@@ -132,11 +132,13 @@
 };
 
 /*
- * GPU: Adreno 509 shares the a512 firmware, but its real clock ceiling is
- * 430 MHz, not the 775 MHz of the Adreno 512 table in sdm630.dtsi.
+ * GPU: the DRM/msm adreno node is display-only and must stay disabled;
+ * KGSL owns the 3D core.  Adreno 509 shares the a512 firmware, but its
+ * real clock ceiling is 430 MHz, not the 775 MHz of the Adreno 512 table
+ * in sdm630.dtsi.
  */
 &adreno_gpu {
-	status = "okay";
+	status = "disabled";
 
 	/*
 	 * The inherited qfprom speed-bin cell reads 0x5a on whyred, and
@@ -213,7 +215,7 @@
 /*
  * KGSL: the downstream 3D driver (ported from msm-4.19 by the moto-sdm660
  * 6.12 tree).  The DRM adreno node above stays disabled; KGSL owns the GPU.
- * Adreno 509 reports the A512 chipid and shares its zap firmware.
+ * Adreno 509 (chipid 0x05000900), which shares the A512 zap firmware.
  */
 &{/soc} {
 	msm_gpu: qcom,kgsl-3d0@5000000 {
@@ -224,7 +226,7 @@
 		interrupts = <GIC_SPI 300 IRQ_TYPE_LEVEL_HIGH>;
 		interrupt-names = "kgsl_3d0_irq";
 
-		qcom,chipid = <0x05010200>;
+		qcom,chipid = <0x05000900>;
 		qcom,initial-pwrlevel = <1>;
 		qcom,idle-timeout = <80>;
 		qcom,highest-bank-bit = <14>;

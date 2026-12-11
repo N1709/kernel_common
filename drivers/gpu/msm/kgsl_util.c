@@ -166,6 +166,8 @@ int kgsl_zap_shader_load(struct device *dev, const char *name)
 	}
 
 	ret = qcom_scm_pas_auth_and_reset(GPU_PASID);
+	if (!ret)
+		dev_info(dev, "zap shader %s authenticated\n", name);
 
 out:
 	if (mem_region)

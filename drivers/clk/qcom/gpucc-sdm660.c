@@ -11,6 +11,8 @@
 #include <linux/err.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/workqueue.h>
+#include <linux/jiffies.h>
 #include <linux/platform_device.h>
 #include <linux/of.h>
 #include <linux/regmap.h>
@@ -304,9 +306,137 @@ static const struct of_device_id gpucc_sdm660_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, gpucc_sdm660_match_table);
 
+/*
+ * GX is fed from VDD_CX through the GFX LDO block that lives in the tail of
+ * the GPUCC register space (base + 0x9000).  The downstream kernel drives it
+ * from the CPR "gfx" regulator; without CPR, run it in BHS (bypass) mode with
+ * the BHS switch under GDSC control, mirroring msm_gfx_ldo's enable_bhs_mode().
+ * The analog bias block still has to be programmed exactly like downstream
+ * msm_gfx_ldo_init() does: the LDO config is what gives the BHS switch its
+ * gate drive, even though the regulator itself stays bypassed.
+ */
+#define GFX_LDO_ATEST			0x9000
+#define GFX_LDO_CFG0			0x9004
+#define GFX_LDO_CFG1			0x9008
+#define GFX_LDO_CFG2			0x900c
+#define GFX_LDO_LD_DATA			0x9010
+#define GFX_LDO_VREF_TEST		0x9014
+#define GFX_LDO_PWRSWITCH_CTRL		0x901c
+#define GFX_LDO_PWRSWITCH_STATUS	0x9028
+#define GFX_LDO_REF_CURRENT_X1		0x902c
+#define GFX_LDO_REF_CURRENT_X2		0x9030
+#define GFX_LDO_ADC_CTL			0x9034
+
+#define LDO_CLAMP_IO			BIT(31)
+#define EN_LDOAP_CTRL_CPR		BIT(29)
+#define PWR_SRC_SEL_LDO			BIT(9)
+#define LDO_UNDER_SW_CTRL		BIT(4)
+#define BHS_EN_REST			BIT(2)
+#define BHS_EN_FEW			BIT(1)
+#define BHS_UNDER_SW_CTL		BIT(0)
+
+#define GFX3D_CMD_RCGR			0x1070
+#define RCG_ROOT_EN			BIT(1)
+
+static const struct {
+	u16 offset;
+	const char *name;
+} gpucc_sdm660_dump_regs[] = {
+	{ 0x0000, "pll0_l" }, { 0x0004, "pll0_alpha" },
+	{ 0x0008, "pll0_user" }, { 0x000c, "pll0_cfg" },
+	{ 0x0040, "pll1_l" }, { 0x0044, "pll1_alpha" },
+	{ 0x0048, "pll1_user" }, { 0x004c, "pll1_cfg" },
+	{ 0x0130, "gx_clamp" },
+	{ 0x1000, "cx_bcr" }, { 0x1004, "cx_gdscr" },
+	{ 0x1008, "cx_hwctrl" },
+	{ 0x1070, "gfx3d_cmd" }, { 0x1074, "gfx3d_cfg" },
+	{ 0x1054, "rbcpr_cbcr" }, { 0x10d0, "rbbmtimer_cbcr" },
+	{ 0x1090, "gx_bcr" }, { 0x1094, "gx_gdscr" },
+	{ 0x1098, "gx_cbcr" },
+	{ 0x9000, "ldo_atest" }, { 0x9004, "ldo_cfg0" },
+	{ 0x9008, "ldo_cfg1" }, { 0x900c, "ldo_cfg2" },
+	{ 0x9010, "ldo_ld_data" }, { 0x9014, "ldo_vref_test" },
+	{ 0x9018, "ldo_vref_set" }, { 0x901c, "ldo_ctrl" },
+	{ 0x9024, "ldo_status1" }, { 0x9028, "ldo_status" },
+	{ 0x902c, "ldo_ref_x1" }, { 0x9030, "ldo_ref_x2" },
+	{ 0x9034, "ldo_adc_ctl" },
+};
+
+static void gpucc_sdm660_dump(struct device *dev, struct regmap *regmap,
+			      const char *tag)
+{
+	char buf[1024];
+	unsigned int val;
+	int i, n = 0;
+
+	n += scnprintf(buf + n, sizeof(buf) - n, "gpucc %s:", tag);
+	for (i = 0; i < (int)ARRAY_SIZE(gpucc_sdm660_dump_regs) &&
+	     n < (int)sizeof(buf) - 32; i++) {
+		if (!regmap_read(regmap, gpucc_sdm660_dump_regs[i].offset, &val))
+			n += scnprintf(buf + n, sizeof(buf) - n, " %s=%08x",
+				       gpucc_sdm660_dump_regs[i].name, val);
+	}
+	dev_info(dev, "%s\n", buf);
+
+	if (!strcmp(tag, "a5xx-start")) {
+		unsigned int base;
+		int j;
+
+		for (base = 0x1000; base <= 0x10f0; base += 0x10) {
+			char line[160];
+			int m = 0;
+
+			m += scnprintf(line + m, sizeof(line) - m,
+				       "gpucc raw %04x:", base);
+			for (j = 0; j < 4; j++) {
+				if (!regmap_read(regmap, base + j * 4, &val))
+					m += scnprintf(line + m,
+						       sizeof(line) - m,
+						       " %08x", val);
+			}
+			dev_info(dev, "%s\n", line);
+		}
+	}
+}
+
+static struct delayed_work gpucc_dump_work;
+static struct device *gpucc_dump_dev;
+static struct regmap *gpucc_dump_regmap;
+static unsigned int gpucc_dump_idx;
+
+/* absolute dump times in ms, enough to cover KGSL start (t~38s) and after */
+static const unsigned int gpucc_dump_delays[] = {
+	3000, 5000, 8000, 13000, 18000, 28000, 43000, 58000,
+	88000, 118000, 148000, 178000,
+};
+
+static void gpucc_dump_work_fn(struct work_struct *work)
+{
+	if (gpucc_dump_dev && gpucc_dump_regmap)
+		gpucc_sdm660_dump(gpucc_dump_dev, gpucc_dump_regmap, "dump");
+
+	gpucc_dump_idx++;
+	if (gpucc_dump_idx < ARRAY_SIZE(gpucc_dump_delays)) {
+		unsigned int delta = gpucc_dump_delays[gpucc_dump_idx] -
+			gpucc_dump_delays[gpucc_dump_idx - 1];
+		schedule_delayed_work(&gpucc_dump_work,
+				      msecs_to_jiffies(delta));
+	}
+}
+
+/* Called from KGSL right after the clocks/GDSCs are enabled. */
+void gpucc_sdm660_dump_now(const char *tag)
+{
+	if (!gpucc_dump_dev || !gpucc_dump_regmap)
+		return;
+	gpucc_sdm660_dump(gpucc_dump_dev, gpucc_dump_regmap, tag);
+}
+EXPORT_SYMBOL_GPL(gpucc_sdm660_dump_now);
+
 static int gpucc_sdm660_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
+	u32 ldo_ctl, ldo_status;
 	struct alpha_pll_config gpu_pll_config = {
 		.config_ctl_val = 0x4001055b,
 		.alpha = 0xaaaaab00,
@@ -329,6 +459,67 @@ static int gpucc_sdm660_probe(struct platform_device *pdev)
 	gpu_pll_config.l = 0x26;
 	gpu_pll_config.alpha_hi = 0x8a;
 	clk_alpha_pll_configure(&gpu_pll1_pll_out_main, regmap, &gpu_pll_config);
+
+	regmap_read(regmap, GFX_LDO_PWRSWITCH_CTRL, &ldo_ctl);
+	regmap_read(regmap, GFX_LDO_PWRSWITCH_STATUS, &ldo_status);
+	dev_info(&pdev->dev, "gfx ldo before: ctrl=%#x status=%#x\n",
+		 ldo_ctl, ldo_status);
+
+	/*
+	 * Downstream msm_gfx_ldo_init(): deassert the LDO clamp and let the CPR
+	 * auto-bypass control the analog block, then load the SDM660 LDO
+	 * configuration.  Do NOT touch the voltage table: there is no CPR4
+	 * driver here and a stale open-loop target collapses the GX rail.
+	 */
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL,
+			   LDO_CLAMP_IO | EN_LDOAP_CTRL_CPR,
+			   EN_LDOAP_CTRL_CPR);
+
+	regmap_write(regmap, GFX_LDO_ATEST, 0x00000080);
+	regmap_write(regmap, GFX_LDO_CFG0, 0x0100a600);
+	regmap_write(regmap, GFX_LDO_CFG1, 0x000000a0);
+	regmap_write(regmap, GFX_LDO_CFG2, 0x0000c3fe);
+	regmap_write(regmap, GFX_LDO_LD_DATA, 0x00000000);
+	regmap_write(regmap, GFX_LDO_VREF_TEST, 0x00401100);
+	regmap_write(regmap, GFX_LDO_REF_CURRENT_X1, 0x00000230);
+	regmap_write(regmap, GFX_LDO_REF_CURRENT_X2, 0x00000048);
+	regmap_write(regmap, GFX_LDO_ADC_CTL, 0x00000000);
+	/* flush the posted writes before the power switch sequencing */
+	regmap_read(regmap, GFX_LDO_ADC_CTL, &ldo_ctl);
+
+	/*
+	 * Run the switch in BHS (bypass) mode, with the BHS control signals
+	 * handed over to the GX GDSC, exactly like enable_bhs_mode().
+	 */
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL, LDO_UNDER_SW_CTRL,
+			   LDO_UNDER_SW_CTRL);
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL, PWR_SRC_SEL_LDO, 0);
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL,
+			   BHS_EN_FEW | BHS_EN_REST, 0);
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL, BHS_UNDER_SW_CTL, 0);
+
+	regmap_read(regmap, GFX_LDO_PWRSWITCH_CTRL, &ldo_ctl);
+	regmap_read(regmap, GFX_LDO_PWRSWITCH_STATUS, &ldo_status);
+	dev_info(&pdev->dev, "gfx ldo after: ctrl=%#x status=%#x\n",
+		 ldo_ctl, ldo_status);
+
+	/*
+	 * The GX GDSC only powers up with the GFX3D root clock running
+	 * (qcom,force-enable-root-clk downstream).  Keep the RCG root enabled;
+	 * KGSL still gates the branch clock itself.
+	 */
+	regmap_update_bits(regmap, GFX3D_CMD_RCGR, RCG_ROOT_EN, RCG_ROOT_EN);
+
+	dev_info(&pdev->dev, "whyred-exp30 gpucc probe\n");
+	gpucc_sdm660_dump(&pdev->dev, regmap, "probe");
+
+	/* exp29: periodic GPUCC dumps, including after KGSL start. */
+	gpucc_dump_dev = &pdev->dev;
+	gpucc_dump_regmap = regmap;
+	gpucc_dump_idx = 0;
+	INIT_DELAYED_WORK(&gpucc_dump_work, gpucc_dump_work_fn);
+	schedule_delayed_work(&gpucc_dump_work,
+			      msecs_to_jiffies(gpucc_dump_delays[0]));
 
 	return qcom_cc_really_probe(&pdev->dev, &gpucc_sdm660_desc, regmap);
 }

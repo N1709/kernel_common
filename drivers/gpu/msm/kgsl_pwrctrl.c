@@ -1200,14 +1200,6 @@ static void kgsl_pwrctrl_clk(struct kgsl_device *device, bool state,
 {
 	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
 	int i = 0;
-	/* DEBUG (payton): real GDSC state when KGSL turns the GPU clocks on */
-	if (state) {
-		void __iomem *gpucc = ioremap(0x05065000, 0x2000);
-
-		if (gpucc) {
-			iounmap(gpucc);
-		}
-	}
 
 	if (gmu_core_gpmu_isenabled(device))
 		return;

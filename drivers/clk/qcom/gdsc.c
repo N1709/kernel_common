@@ -256,10 +256,25 @@ static void gdsc_retain_ff_on(struct gdsc *sc)
 	regmap_update_bits(sc->regmap, sc->gdscr, mask, mask);
 }
 
+static void gdsc_dbg_gx(struct gdsc *sc, const char *tag)
+{
+	u32 clamp = 0, gdscr = 0;
+
+	if (strcmp(sc->pd.name, "gpu_gx"))
+		return;
+
+	regmap_read(sc->regmap, sc->clamp_io_ctrl, &clamp);
+	regmap_read(sc->regmap, sc->gdscr, &gdscr);
+	pr_info("gdsc %s %s: clamp=%08x gdscr=%08x\n",
+		sc->pd.name, tag, clamp, gdscr);
+}
+
 static int gdsc_enable(struct generic_pm_domain *domain)
 {
 	struct gdsc *sc = domain_to_gdsc(domain);
 	int ret;
+
+	gdsc_dbg_gx(sc, "enable-before");
 
 	if (sc->pwrsts == PWRSTS_ON)
 		return gdsc_deassert_reset(sc);
@@ -311,6 +326,7 @@ static int gdsc_enable(struct generic_pm_domain *domain)
 		udelay(1);
 	}
 
+	gdsc_dbg_gx(sc, "enable-after");
 	return 0;
 }
 
@@ -318,6 +334,8 @@ static int gdsc_disable(struct generic_pm_domain *domain)
 {
 	struct gdsc *sc = domain_to_gdsc(domain);
 	int ret;
+
+	gdsc_dbg_gx(sc, "disable-before");
 
 	if (sc->pwrsts == PWRSTS_ON)
 		return gdsc_assert_reset(sc);
@@ -360,6 +378,7 @@ static int gdsc_disable(struct generic_pm_domain *domain)
 	if (sc->flags & CLAMP_IO)
 		gdsc_assert_clamp_io(sc);
 
+	gdsc_dbg_gx(sc, "disable-after");
 	return 0;
 }
 
