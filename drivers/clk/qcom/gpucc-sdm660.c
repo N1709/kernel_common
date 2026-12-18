@@ -103,18 +103,66 @@ static const struct clk_parent_data gpucc_parent_data_1[] = {
 	{ .fw_name = "gcc_gpu_gpll0_clk" },
 };
 
+
+/*
+ * Frequencies and PLL configuration
+ * The PLL source would be doing ping-pong between
+ * GPU-PLL0 and GPU-PLL1.
+ *  ====================================================
+ *  | F         | PLL SRC Freq | PLL postdiv | RCG Div |
+ *  ====================================================
+ *  | 160000000 | 640000000    |    1        |    4    |
+ *  | 266000000 | 532000000    |    1        |    2    |
+ *  | 370000000 | 740000000    |    1        |    2    |
+ *  | 465000000 | 930000000    |    1        |    2    |
+ *  | 588000000 | 1176000000   |    1        |    2    |
+ *  | 647000000 | 1294000000   |    1        |    2    |
+ *  | 700000000 | 1400000000   |    1        |    2    |
+ *  | 750000000 | 1500000000   |    1        |    2    |
+ *  ====================================================
+*/
+
+static const struct freq_tbl ftbl_gfx3d_clk_src_660[] = {
+	F( 19200000, 0,  1, 0, 0),
+	F(160000000, 0,  4, 0, 0),
+	F(266000000, 0,  2, 0, 0),
+	F(370000000, 0,  2, 0, 0),
+	F(430000000, 0,  2, 0, 0),
+	F(465000000, 0,  2, 0, 0),
+	F(585000000, 0,  2, 0, 0),
+	F(588000000, 0,  2, 0, 0),
+	F(647000000, 0,  2, 0, 0),
+	F(700000000, 0,  2, 0, 0),
+	F(750000000, 0,  2, 0, 0),
+	{ }
+};
+
+static const struct freq_tbl ftbl_gfx3d_clk_src_630[] = {
+	F( 19200000, 0,  1, 0, 0),
+	F(160000000, 0,  4, 0, 0),
+	F(240000000, 0,  2, 0, 0),
+	F(370000000, 0,  2, 0, 0),
+	F(465000000, 0,  2, 0, 0),
+	F(588000000, 0,  2, 0, 0),
+	F(647000000, 0,  2, 0, 0),
+	F(648000000, 0,  2, 0, 0),
+	F(700000000, 0,  2, 0, 0),
+	F(775000000, 0,  2, 0, 0),
+	{ }
+};
+
 static struct clk_rcg2_gfx3d gfx3d_clk_src = {
-	.div = 2,
 	.rcg = {
 		.cmd_rcgr = 0x1070,
 		.mnd_width = 0,
 		.hid_width = 5,
 		.parent_map = gpucc_parent_map_1,
+		.freq_tbl = ftbl_gfx3d_clk_src_660,
 		.clkr.hw.init = &(struct clk_init_data){
 			.name = "gfx3d_clk_src",
 			.parent_data = gpucc_parent_data_1,
 			.num_parents = ARRAY_SIZE(gpucc_parent_data_1),
-			.ops = &clk_gfx3d_ops,
+			.ops = &clk_gfx3d_src_ops,
 			.flags = CLK_SET_RATE_PARENT | CLK_OPS_PARENT_ENABLE,
 		},
 	},
@@ -253,6 +301,7 @@ static struct gdsc gpu_gx_gdsc = {
 		.name = "gpu_gx",
 	},
 	.parent = &gpu_cx_gdsc.pd,
+	.supply = "vdd_gfx",
 	.pwrsts = PWRSTS_OFF | PWRSTS_ON | PWRSTS_RET,
 	.flags = CLAMP_IO | SW_RESET | AON_RESET | NO_RET_PERIPH,
 };
@@ -327,13 +376,30 @@ MODULE_DEVICE_TABLE(of, gpucc_sdm660_match_table);
 #define GFX_LDO_REF_CURRENT_X2		0x9030
 #define GFX_LDO_ADC_CTL			0x9034
 
+#define GFX_LDO_VREF_SET		0x9018
+
 #define LDO_CLAMP_IO			BIT(31)
+#define CPR_BYPASS_IN_LDO_MODE		BIT(30)
 #define EN_LDOAP_CTRL_CPR		BIT(29)
 #define PWR_SRC_SEL_LDO			BIT(9)
+#define ACK_SW_OVR			BIT(8)
+#define LDO_PREON_SW_OVR		BIT(7)
+#define LDO_BYPASS			BIT(6)
+#define LDO_PDN				BIT(5)
 #define LDO_UNDER_SW_CTRL		BIT(4)
 #define BHS_EN_REST			BIT(2)
 #define BHS_EN_FEW			BIT(1)
 #define BHS_UNDER_SW_CTL		BIT(0)
+
+#define LDO_VREF_SETTLED		BIT(4)
+#define LDO_READY			BIT(2)
+#define BHS_EN_REST_ACK			BIT(1)
+
+#define UPDATE_VREF			BIT(31)
+#define LDO_VREF_MASK			GENMASK(6, 0)
+#define LDO_MIN_UV			375000
+#define LDO_STEP_UV			5000
+#define LDO_BRINGUP_UV			900000
 
 #define GFX3D_CMD_RCGR			0x1070
 #define RCG_ROOT_EN			BIT(1)
@@ -378,25 +444,6 @@ static void gpucc_sdm660_dump(struct device *dev, struct regmap *regmap,
 	}
 	dev_info(dev, "%s\n", buf);
 
-	if (!strcmp(tag, "a5xx-start")) {
-		unsigned int base;
-		int j;
-
-		for (base = 0x1000; base <= 0x10f0; base += 0x10) {
-			char line[160];
-			int m = 0;
-
-			m += scnprintf(line + m, sizeof(line) - m,
-				       "gpucc raw %04x:", base);
-			for (j = 0; j < 4; j++) {
-				if (!regmap_read(regmap, base + j * 4, &val))
-					m += scnprintf(line + m,
-						       sizeof(line) - m,
-						       " %08x", val);
-			}
-			dev_info(dev, "%s\n", line);
-		}
-	}
 }
 
 static struct delayed_work gpucc_dump_work;
@@ -433,31 +480,133 @@ void gpucc_sdm660_dump_now(const char *tag)
 }
 EXPORT_SYMBOL_GPL(gpucc_sdm660_dump_now);
 
+/*
+ * exp41: the BHS path left a powered GX domain whose registers all read zero.
+ * Program the rail in LDO mode instead -- the mode the vendor CPR stack uses
+ * on SDM660 -- with CPR bypassed (open loop) and a fixed bring-up voltage.
+ * Sequence follows msm_gfx_ldo's switch_mode_to_ldo().
+ */
+static __maybe_unused void gpucc_sdm660_ldo_set_vref(struct regmap *regmap, unsigned int uv)
+{
+	unsigned int vref, reg;
+
+	vref = DIV_ROUND_UP(uv - LDO_MIN_UV, LDO_STEP_UV) & LDO_VREF_MASK;
+
+	regmap_read(regmap, GFX_LDO_VREF_SET, &reg);
+	reg = (reg & ~LDO_VREF_MASK) | vref;
+	regmap_write(regmap, GFX_LDO_VREF_SET, reg);
+	regmap_write(regmap, GFX_LDO_VREF_SET, reg | UPDATE_VREF);
+	regmap_read(regmap, GFX_LDO_VREF_SET, &reg);
+	regmap_write(regmap, GFX_LDO_VREF_SET, reg & ~UPDATE_VREF);
+	regmap_read(regmap, GFX_LDO_VREF_SET, &reg);
+}
+
+static __maybe_unused void gpucc_sdm660_gfx_ldo_bhs(struct regmap *regmap)
+{
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL, LDO_UNDER_SW_CTRL,
+			   LDO_UNDER_SW_CTRL);
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL, PWR_SRC_SEL_LDO, 0);
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL,
+			   BHS_EN_FEW | BHS_EN_REST, 0);
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL, BHS_UNDER_SW_CTL, 0);
+}
+
+static __maybe_unused int gpucc_sdm660_gfx_ldo_ldo(struct device *dev, struct regmap *regmap,
+				    unsigned int uv)
+{
+	unsigned int ctl, status;
+	int i;
+
+	regmap_read(regmap, GFX_LDO_PWRSWITCH_CTRL, &ctl);
+	dev_info(dev, "gfx ldo ldo: start ctrl=%#x\n", ctl);
+
+	/* CPR bypass, fake GDSC ack, select the LDO, keep BHS alive. */
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL,
+			   CPR_BYPASS_IN_LDO_MODE, CPR_BYPASS_IN_LDO_MODE);
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL,
+			   ACK_SW_OVR, ACK_SW_OVR);
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL,
+			   PWR_SRC_SEL_LDO, PWR_SRC_SEL_LDO);
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL,
+			   BHS_EN_FEW, BHS_EN_FEW);
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL,
+			   BHS_EN_REST, BHS_EN_REST);
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL,
+			   BHS_UNDER_SW_CTL, BHS_UNDER_SW_CTL);
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL,
+			   LDO_UNDER_SW_CTRL, LDO_UNDER_SW_CTRL);
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL,
+			   LDO_PREON_SW_OVR, LDO_PREON_SW_OVR);
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL,
+			   LDO_BYPASS, LDO_BYPASS);
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL, LDO_PDN, 0);
+
+	gpucc_sdm660_ldo_set_vref(regmap, uv);
+
+	for (i = 0; i < 50; i++) {
+		regmap_read(regmap, GFX_LDO_PWRSWITCH_STATUS, &status);
+		if (status & (LDO_VREF_SETTLED | LDO_READY))
+			break;
+		udelay(10);
+	}
+	if (!(status & (LDO_VREF_SETTLED | LDO_READY))) {
+		dev_err(dev, "gfx ldo ldo: vref not settled, status=%#x\n",
+			status);
+		return -ETIMEDOUT;
+	}
+	dev_info(dev, "gfx ldo ldo: vref settled, status=%#x\n", status);
+
+	/* Power down BHS, then hand the LDO to the GX GDSC. */
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL, BHS_EN_FEW, 0);
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL, BHS_EN_REST, 0);
+	for (i = 0; i < 50; i++) {
+		regmap_read(regmap, GFX_LDO_PWRSWITCH_STATUS, &status);
+		if (!(status & BHS_EN_REST_ACK))
+			break;
+		udelay(10);
+	}
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL, LDO_BYPASS, 0);
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL, ACK_SW_OVR, 0);
+	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL,
+			   LDO_UNDER_SW_CTRL, 0);
+
+	regmap_read(regmap, GFX_LDO_PWRSWITCH_CTRL, &ctl);
+	regmap_read(regmap, GFX_LDO_PWRSWITCH_STATUS, &status);
+	dev_info(dev, "gfx ldo ldo: done ctrl=%#x status=%#x\n", ctl, status);
+	return 0;
+}
+
 static int gpucc_sdm660_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
 	u32 ldo_ctl, ldo_status;
-	struct alpha_pll_config gpu_pll_config = {
+	const struct alpha_pll_config gpu_pll_config = {
 		.config_ctl_val = 0x4001055b,
 		.alpha = 0xaaaaab00,
 		.alpha_en_mask = BIT(24),
 		.vco_val = 0x2 << 20,
 		.vco_mask = 0x3 << 20,
 		.main_output_mask = 0x1,
+		/*
+		 * PLL_USER_CTL bits 11:8 are the main output's post-divider;
+		 * the frequency tables assume both PLLs divide by 1 there.
+		 */
+		.post_div_mask = GENMASK(11, 8),
+		.post_div_val = 0,
+		.l = 0x29,
+		.alpha_hi = 0xaa,
 	};
+
+	/* SDM630 uses slightly different frequency table */
+	if (of_device_is_compatible(pdev->dev.of_node, "qcom,gpucc-sdm630"))
+		gfx3d_clk_src.rcg.freq_tbl = ftbl_gfx3d_clk_src_630;
 
 	regmap = qcom_cc_map(pdev, &gpucc_sdm660_desc);
 	if (IS_ERR(regmap))
 		return PTR_ERR(regmap);
 
-	/* 800MHz configuration for GPU PLL0 */
-	gpu_pll_config.l = 0x29;
-	gpu_pll_config.alpha_hi = 0xaa;
+	/* Apply initial 800 MHz configuration for both GPU PLLs */
 	clk_alpha_pll_configure(&gpu_pll0_pll_out_main, regmap, &gpu_pll_config);
-
-	/* 740MHz configuration for GPU PLL1 */
-	gpu_pll_config.l = 0x26;
-	gpu_pll_config.alpha_hi = 0x8a;
 	clk_alpha_pll_configure(&gpu_pll1_pll_out_main, regmap, &gpu_pll_config);
 
 	regmap_read(regmap, GFX_LDO_PWRSWITCH_CTRL, &ldo_ctl);
@@ -488,15 +637,11 @@ static int gpucc_sdm660_probe(struct platform_device *pdev)
 	regmap_read(regmap, GFX_LDO_ADC_CTL, &ldo_ctl);
 
 	/*
-	 * Run the switch in BHS (bypass) mode, with the BHS control signals
-	 * handed over to the GX GDSC, exactly like enable_bhs_mode().
+	 * exp43: LDO mode hung the system shortly after boot (exp41 and exp42
+	 * both died before the graphics stack came up).  Go back to the BHS
+	 * setup that survived exp30/exp38 and test the GPU bus on demand from
+	 * userspace instead of at SurfaceFlinger time.
 	 */
-	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL, LDO_UNDER_SW_CTRL,
-			   LDO_UNDER_SW_CTRL);
-	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL, PWR_SRC_SEL_LDO, 0);
-	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL,
-			   BHS_EN_FEW | BHS_EN_REST, 0);
-	regmap_update_bits(regmap, GFX_LDO_PWRSWITCH_CTRL, BHS_UNDER_SW_CTL, 0);
 
 	regmap_read(regmap, GFX_LDO_PWRSWITCH_CTRL, &ldo_ctl);
 	regmap_read(regmap, GFX_LDO_PWRSWITCH_STATUS, &ldo_status);

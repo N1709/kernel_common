@@ -214,6 +214,9 @@ void kgsl_pwrctrl_pwrlevel_change(struct kgsl_device *device,
 
 	new_level = kgsl_pwrctrl_adjust_pwrlevel(device, new_level);
 
+	dev_info(device->dev, "whyred-exp73 pwrchange %u -> %u\n",
+		old_level, new_level);
+
 	if (new_level == old_level)
 		return;
 
@@ -1201,6 +1204,12 @@ static void kgsl_pwrctrl_clk(struct kgsl_device *device, bool state,
 	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
 	int i = 0;
 
+	dev_info(device->dev,
+		"whyred-exp73 clk state=%d active=%u ctrl_clk_on=%d pwr_clk_on=%d\n",
+		state, pwr->active_pwrlevel,
+		test_bit(KGSL_PWRFLAGS_CLK_ON, &pwr->ctrl_flags),
+		test_bit(KGSL_PWRFLAGS_CLK_ON, &pwr->power_flags));
+
 	if (gmu_core_gpmu_isenabled(device))
 		return;
 	if (test_bit(KGSL_PWRFLAGS_CLK_ON, &pwr->ctrl_flags))
@@ -1250,15 +1259,32 @@ static void kgsl_pwrctrl_clk(struct kgsl_device *device, bool state,
 					kgsl_pwrctrl_active_freq(pwr));
 
 			if (pwr->pwrlevels[0].gpu_freq > 0) {
+				dev_info(device->dev,
+					"whyred-exp72 clken level=%u freq=%u cur=%lu\n",
+					pwr->active_pwrlevel,
+					pwr->pwrlevels[pwr->active_pwrlevel].gpu_freq,
+					clk_get_rate(pwr->grp_clks[0]));
 				device->ftbl->gpu_clock_set(device,
 						pwr->active_pwrlevel);
+				dev_info(device->dev,
+					"whyred-exp72 clken after=%lu\n",
+					clk_get_rate(pwr->grp_clks[0]));
+				dev_info(device->dev, "whyred-exp90 isense begin\n");
 				_isense_clk_set_rate(pwr,
 					pwr->active_pwrlevel);
+				dev_info(device->dev, "whyred-exp90 isense done\n");
 			}
 
-			for (i = KGSL_MAX_CLKS - 1; i > 0; i--)
+			for (i = KGSL_MAX_CLKS - 1; i > 0; i--) {
+				dev_info(device->dev,
+					"whyred-exp90 clken[%d] %s begin\n",
+					i, clocks[i]);
 				_gpu_clk_prepare_enable(device,
 						pwr->grp_clks[i], clocks[i]);
+				dev_info(device->dev,
+					"whyred-exp90 clken[%d] %s done\n",
+					i, clocks[i]);
+			}
 
 			/* Enable the gpu-bimc-interface clocks */
 			if (pwr->gpu_bimc_int_clk) {
@@ -1268,15 +1294,23 @@ static void kgsl_pwrctrl_clk(struct kgsl_device *device, bool state,
 						pwr->gpu_bimc_int_clk,
 						pwr->gpu_bimc_int_clk_freq,
 						"bimc_gpu_clk");
+					dev_info(device->dev,
+						"whyred-exp90 bimc begin\n");
 					_bimc_clk_prepare_enable(device,
 						pwr->gpu_bimc_int_clk,
 						"bimc_gpu_clk");
+					dev_info(device->dev,
+						"whyred-exp90 bimc done\n");
 					pwr->gpu_bimc_interface_enabled = true;
 				}
 			}
 
 			/* Turn on the IOMMU clocks */
+			dev_info(device->dev,
+				"whyred-exp90 mmu clk begin\n");
 			kgsl_mmu_enable_clk(&device->mmu);
+			dev_info(device->dev,
+				"whyred-exp90 mmu clk done\n");
 		}
 
 	}
@@ -1313,10 +1347,14 @@ int kgsl_pwrctrl_enable_cx_gdsc(struct kgsl_device *device)
 	int ret;
 
 	if (pwr->cx_pd) {
+		dev_info(device->dev, "whyred-exp89 cx resume begin\n");
 		ret = pm_runtime_resume_and_get(pwr->cx_pd);
+		dev_info(device->dev, "whyred-exp89 cx resume done ret=%d\n", ret);
 		if (ret)
 			dev_err(device->dev, "Failed to enable CX: %d\n", ret);
+		dev_info(device->dev, "whyred-exp89 cx tlbhint begin\n");
 		kgsl_mmu_send_tlb_hint(&device->mmu, false);
+		dev_info(device->dev, "whyred-exp89 cx tlbhint done\n");
 		return ret;
 	}
 
@@ -1345,7 +1383,9 @@ static int kgsl_pwtctrl_enable_gx_gdsc(struct kgsl_device *device)
 	int ret;
 
 	if (device->pwrctrl.gx_pd) {
+		dev_info(device->dev, "whyred-exp89 gx resume begin\n");
 		ret = pm_runtime_resume_and_get(device->pwrctrl.gx_pd);
+		dev_info(device->dev, "whyred-exp89 gx resume done ret=%d\n", ret);
 		if (ret)
 			dev_err(device->dev, "Failed to enable GX: %d\n", ret);
 		return ret;
@@ -1469,6 +1509,7 @@ int kgsl_pwrctrl_probe_regulators(struct kgsl_device *device,
 				dev_info(&pdev->dev, "%s held at TURBO\n", rails[i]);
 			}
 		}
+
 		return 0;
 	}
 
@@ -1556,8 +1597,11 @@ static int kgsl_pwrctrl_pwrrail(struct kgsl_device *device, bool state)
 			kgsl_pwrctrl_disable_cx_gdsc(device);
 		}
 	} else {
+		dev_info(device->dev, "whyred-exp89 pwrrail enable_regulators begin\n");
 		status = enable_regulators(device);
-		kgsl_mmu_send_tlb_hint(&device->mmu, false);
+		dev_info(device->dev, "whyred-exp89 pwrrail enable_regulators done status=%d\n", status);
+		/* exp89: post-GX TLB hint hangs before SMMU clocks are enabled. */
+		dev_info(device->dev, "whyred-exp89 pwrrail tlbhint skipped\n");
 	}
 
 	return status;
@@ -1657,10 +1701,32 @@ static int _isense_clk_set_rate(struct kgsl_pwrctrl *pwr, int level)
 static void _gpu_clk_prepare_enable(struct kgsl_device *device,
 		struct clk *clk, const char *name)
 {
+	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
 	int ret = clk_prepare_enable(clk);
 
-	if (ret)
-		dev_err(device->dev, "GPU Clock %s enable error:%d\n", name, ret);
+	if (!ret)
+		return;
+
+	dev_err(device->dev, "GPU Clock %s enable error:%d\n", name, ret);
+
+	/*
+	 * whyred exp74: a failed core_clk enable is almost always an RCG
+	 * whose PLL source has been reset with the GPU rail.  Force a fresh
+	 * PLL/DIV transition and try once more instead of leaving the GPU
+	 * unusable for the rest of the boot.
+	 */
+	if (!strcmp(name, "core_clk") && pwr->grp_clks[0] &&
+	    pwr->active_pwrlevel < pwr->num_pwrlevels) {
+		dev_info(device->dev,
+			"whyred-exp74 core_clk retry after PLL refresh\n");
+		clk_set_rate(pwr->grp_clks[0], 19200000);
+		device->ftbl->gpu_clock_set(device, pwr->active_pwrlevel);
+		usleep_range(1000, 2000);
+		ret = clk_prepare_enable(clk);
+		if (ret)
+			dev_err(device->dev,
+				"GPU Clock %s retry error:%d\n", name, ret);
+	}
 }
 
 /*
@@ -1732,6 +1798,9 @@ int kgsl_pwrctrl_init(struct kgsl_device *device)
 
 		if (freq >= pwr->pwrlevels[i].gpu_freq)
 			pwr->pwrlevels[i].gpu_freq = freq;
+
+		dev_info(device->dev, "whyred-exp72 pwrlevel[%d]=%u round=%d\n",
+			i, pwr->pwrlevels[i].gpu_freq, freq);
 	}
 
 	clk_set_rate(pwr->grp_clks[0],

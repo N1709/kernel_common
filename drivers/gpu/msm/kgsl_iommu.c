@@ -1233,7 +1233,9 @@ static void kgsl_iommu_disable_clk(struct kgsl_mmu *mmu)
 	 */
 	WARN_ON(atomic_read(&iommu->clk_enable_count) < 0);
 
+	pr_info("KGSLTRACE iommu: clk off begin\n");
 	clk_bulk_disable_unprepare(iommu->num_clks, iommu->clks);
+	pr_info("KGSLTRACE iommu: clk off done\n");
 
 	if (!IS_ERR_OR_NULL(iommu->cx_gdsc))
 		regulator_disable(iommu->cx_gdsc);
@@ -1244,10 +1246,12 @@ static void kgsl_iommu_disable_clk(struct kgsl_mmu *mmu)
 	 * KGSL may already be powering the GPU up again.
 	 */
 	if (iommu->smmu_dev) {
+		pr_info("KGSLTRACE iommu: smmu put begin\n");
 		if (preemptible())
 			pm_runtime_put_sync_suspend(iommu->smmu_dev);
 		else
 			pm_runtime_put_autosuspend(iommu->smmu_dev);
+		pr_info("KGSLTRACE iommu: smmu put done\n");
 	}
 }
 
@@ -1282,18 +1286,25 @@ static void kgsl_iommu_enable_clk(struct kgsl_mmu *mmu)
 {
 	struct kgsl_iommu *iommu = &mmu->iommu;
 
+	pr_info("whyred-exp90 iommu cx reg begin\n");
 	if (!IS_ERR_OR_NULL(iommu->cx_gdsc))
 		WARN_ON(regulator_enable(iommu->cx_gdsc));
+	pr_info("whyred-exp90 iommu cx reg done\n");
 
 	if (!iommu->smmu_dev)
 		iommu->smmu_dev = kgsl_iommu_smmu_dev(iommu);
 	if (iommu->smmu_dev) {
+		pr_info("whyred-exp90 iommu resume begin comm=%s pid=%d\n",
+			current->comm, task_pid_nr(current));
 		WARN_ON_ONCE(!preemptible() &&
 			     !pm_runtime_active(iommu->smmu_dev));
 		WARN_ON(pm_runtime_resume_and_get(iommu->smmu_dev) < 0);
+		pr_info("whyred-exp90 iommu resume done\n");
 	}
 
+	pr_info("whyred-exp90 iommu bulk begin n=%d\n", iommu->num_clks);
 	WARN_ON(clk_bulk_prepare_enable(iommu->num_clks, iommu->clks));
+	pr_info("whyred-exp90 iommu bulk done\n");
 
 	/*
 	 * A resumed SMMU had its context banks rewritten from the SMMU
@@ -1791,10 +1802,19 @@ static int kgsl_iommu_start(struct kgsl_mmu *mmu)
 {
 	struct kgsl_iommu *iommu = &mmu->iommu;
 
+	dev_info(KGSL_MMU_DEVICE(mmu)->dev,
+		 "kgsl_iommu_start: enable_clk begin\n");
 	kgsl_iommu_enable_clk(mmu);
+	dev_info(KGSL_MMU_DEVICE(mmu)->dev,
+		 "kgsl_iommu_start: enable_clk done\n");
 	kgsl_iommu_restore_ctx_config(mmu);
+	dev_info(KGSL_MMU_DEVICE(mmu)->dev,
+		 "kgsl_iommu_start: restore_ctx done\n");
 	iommu->ctx_configured = true;
+	pr_info("KGSLTRACE iommu: start disable_clk begin\n");
 	kgsl_iommu_disable_clk(mmu);
+	pr_info("KGSLTRACE iommu: start disable_clk done\n");
+	dev_info(KGSL_MMU_DEVICE(mmu)->dev, "kgsl_iommu_start: done\n");
 	return 0;
 }
 

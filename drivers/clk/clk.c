@@ -43,6 +43,12 @@ static HLIST_HEAD(clk_root_list);
 static HLIST_HEAD(clk_orphan_list);
 static LIST_HEAD(clk_notifier_list);
 
+/* whyred exp74: temporary tracing of the GPU clock path. */
+static bool clk_name_is_gpu_dbg(const char *name)
+{
+	return name && (strstr(name, "gfx3d") || strstr(name, "gpu_pll"));
+}
+
 /* List of registered clks that use runtime PM */
 static HLIST_HEAD(clk_rpm_list);
 static DEFINE_MUTEX(clk_rpm_list_lock);
@@ -1089,6 +1095,10 @@ void clk_unprepare(struct clk *clk)
 	if (IS_ERR_OR_NULL(clk))
 		return;
 
+	if (clk_name_is_gpu_dbg(clk->core->name))
+		pr_info("whyred-exp74 unprepare %s caller=%pS\n",
+			clk->core->name, (void *)_RET_IP_);
+
 	clk_core_unprepare_lock(clk->core);
 }
 EXPORT_SYMBOL_GPL(clk_unprepare);
@@ -1170,6 +1180,10 @@ int clk_prepare(struct clk *clk)
 	if (!clk)
 		return 0;
 
+	if (clk_name_is_gpu_dbg(clk->core->name))
+		pr_info("whyred-exp74 prepare %s caller=%pS\n",
+			clk->core->name, (void *)_RET_IP_);
+
 	return clk_core_prepare_lock(clk->core);
 }
 EXPORT_SYMBOL_GPL(clk_prepare);
@@ -1226,6 +1240,10 @@ void clk_disable(struct clk *clk)
 {
 	if (IS_ERR_OR_NULL(clk))
 		return;
+
+	if (clk_name_is_gpu_dbg(clk->core->name))
+		pr_info("whyred-exp74 disable %s caller=%pS\n",
+			clk->core->name, (void *)_RET_IP_);
 
 	clk_core_disable_lock(clk->core);
 }
@@ -1391,6 +1409,10 @@ int clk_enable(struct clk *clk)
 {
 	if (!clk)
 		return 0;
+
+	if (clk_name_is_gpu_dbg(clk->core->name))
+		pr_info("whyred-exp74 enable %s caller=%pS\n",
+			clk->core->name, (void *)_RET_IP_);
 
 	return clk_core_enable_lock(clk->core);
 }
@@ -2667,6 +2689,10 @@ int clk_set_rate(struct clk *clk, unsigned long rate)
 	if (clk->exclusive_count)
 		clk_core_rate_unprotect(clk->core);
 
+	if (clk_name_is_gpu_dbg(clk->core->name))
+		pr_info("whyred-exp74 set_rate %s -> %lu caller=%pS\n",
+			clk->core->name, rate, (void *)_RET_IP_);
+
 	ret = clk_core_set_rate_nolock(clk->core, rate);
 
 	if (clk->exclusive_count)
@@ -3024,6 +3050,12 @@ int clk_set_parent(struct clk *clk, struct clk *parent)
 
 	if (clk->exclusive_count)
 		clk_core_rate_unprotect(clk->core);
+
+	if (clk_name_is_gpu_dbg(clk->core->name))
+		pr_info("whyred-exp74 set_parent %s -> %s caller=%pS\n",
+			clk->core->name,
+			parent ? parent->core->name : "NULL",
+			(void *)_RET_IP_);
 
 	ret = clk_core_set_parent_nolock(clk->core,
 					 parent ? parent->core : NULL);

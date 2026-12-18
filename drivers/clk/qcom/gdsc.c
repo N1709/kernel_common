@@ -265,8 +265,10 @@ static void gdsc_dbg_gx(struct gdsc *sc, const char *tag)
 
 	regmap_read(sc->regmap, sc->clamp_io_ctrl, &clamp);
 	regmap_read(sc->regmap, sc->gdscr, &gdscr);
-	pr_info("gdsc %s %s: clamp=%08x gdscr=%08x\n",
-		sc->pd.name, tag, clamp, gdscr);
+	pr_info("gdsc %s %s: clamp=%08x gdscr=%08x comm=%s pid=%d\n",
+		sc->pd.name, tag, clamp, gdscr, current->comm, task_pid_nr(current));
+	if (!strcmp(tag, "enable-after"))
+		dump_stack();
 }
 
 static int gdsc_enable(struct generic_pm_domain *domain)

@@ -146,6 +146,8 @@ int kgsl_zap_shader_load(struct device *dev, const char *name)
 	}
 
 	if (mem_size > resource_size(&res)) {
+		dev_err(dev, "zap %s needs %zd bytes, memory-region is only %zd\n",
+			name, mem_size, (ssize_t)resource_size(&res));
 		ret = -E2BIG;
 		goto out;
 	}
@@ -168,6 +170,9 @@ int kgsl_zap_shader_load(struct device *dev, const char *name)
 	ret = qcom_scm_pas_auth_and_reset(GPU_PASID);
 	if (!ret)
 		dev_info(dev, "zap shader %s authenticated\n", name);
+	else
+		dev_err(dev, "zap shader %s auth+reset failed: %d\n",
+			name, ret);
 
 out:
 	if (mem_region)

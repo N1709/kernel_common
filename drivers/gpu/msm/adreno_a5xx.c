@@ -420,6 +420,20 @@ static void a5xx_regulator_disable(struct adreno_device *adreno_dev)
 		&adreno_dev->priv))
 		return;
 
+	/*
+	 * exp126: when surfaceflinger was killed (HWC 2-1 SIGSEGV at 18.363 s)
+	 * its binder thread closed the KGSL fd and hung forever in the
+	 * kgsl_regmap_write() below: a5xx_regulator_disable+0x104,
+	 * adreno_a5xx.c:434, the A5XX_GPMU_SP_POWER_CNTL store.  The GPMU
+	 * register block no longer answered, the CPU never reported an RCU
+	 * quiescent state, init stayed in synchronize_rcu_expedited and
+	 * zygote never started.  These writes only reduce current spikes on
+	 * power down; skip them until the GPMU/GDSC power sequencing is
+	 * correct.  The bit is still cleared above so the rail sequence in
+	 * kgsl_pwrctrl_disable() runs.
+	 */
+	return;
+
 	if (adreno_is_a512(adreno_dev) || adreno_is_a508(adreno_dev))
 		return;
 
@@ -694,6 +708,7 @@ static int a5xx_gpmu_start(struct adreno_device *adreno_dev)
 		return 0;
 
 	ret = _gpmu_send_init_cmds(adreno_dev);
+	dev_info(device->dev, "a5xx gpmu: send init ret=%d\n", ret);
 	if (ret)
 		return ret;
 
@@ -711,6 +726,7 @@ static int a5xx_gpmu_start(struct adreno_device *adreno_dev)
 		udelay(1);
 		kgsl_regread(device, A5XX_GPMU_GENERAL_0, &reg);
 	} while ((reg != 0xBABEFACE) && retry--);
+	dev_info(device->dev, "a5xx gpmu: general0=%08x retry=%u\n", reg, retry);
 
 	if (reg != 0xBABEFACE) {
 		dev_err(device->dev,
@@ -1320,9 +1336,6 @@ static void a5xx_log_raw_state(struct adreno_device *adreno_dev)
 			(A5XX_RBBM_PERFCTR_GPU_BUSY_MASKED << 2));
 		cp_cntl = readl_relaxed(gpu + (A5XX_CP_RB_CNTL << 2));
 
-		writel_relaxed(0xffffffff,
-			gpu + (A5XX_RBBM_PERFCTR_GPU_BUSY_MASKED << 2));
-		wmb();
 		perf_raw = readl_relaxed(gpu +
 			(A5XX_RBBM_PERFCTR_GPU_BUSY_MASKED << 2));
 	}
@@ -1348,17 +1361,55 @@ static void a5xx_log_raw_state(struct adreno_device *adreno_dev)
 			__clk_is_enabled(pwr->grp_clks[i]));
 	}
 
+	for (i = 0; i < pwr->num_pwrlevels; i++)
+		pr_info("whyred-exp73 pwrlevel[%d]=%u\n", i,
+			pwr->pwrlevels[i].gpu_freq);
+	pr_info("whyred-exp73 active=%u num=%u\n",
+		pwr->active_pwrlevel, pwr->num_pwrlevels);
+
 	if (gpu)
 		iounmap(gpu);
 	if (gcc)
 		iounmap(gcc);
 }
 
+/*
+ * exp41: a powered GX GDSC does not guarantee that the GPU core answers.
+ * The RBBM always-on counter keeps running while the block is really alive;
+ * a dead AHB slave returns zero for every register.
+ */
+static bool a5xx_gpu_bus_alive(struct adreno_device *adreno_dev,
+			       unsigned int *rbbm, unsigned int *status3)
+{
+	void __iomem *gpu;
+	unsigned int a, b;
+
+	*rbbm = 0;
+	*status3 = 0;
+
+	gpu = ioremap(0x5000000, 0x40000);
+	if (!gpu)
+		return true;	/* cannot tell, do not block bring-up */
+
+	*rbbm = readl_relaxed(gpu + (A5XX_RBBM_STATUS << 2));
+	*status3 = readl_relaxed(gpu + (A5XX_RBBM_STATUS3 << 2));
+	a = readl_relaxed(gpu + (A5XX_RBBM_ALWAYSON_COUNTER_LO << 2));
+	udelay(10);
+	b = readl_relaxed(gpu + (A5XX_RBBM_ALWAYSON_COUNTER_LO << 2));
+
+	iounmap(gpu);
+
+	pr_info("whyred-exp41 bus: rbbm=%08x status3=%08x counter=%08x/%08x\n",
+		*rbbm, *status3, a, b);
+
+	return *rbbm || *status3 || a || b;
+}
+
 static void a5xx_log_start_state(struct adreno_device *adreno_dev)
 {
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
 	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
-	unsigned int status, status3, intstatus, hwfault, rptr, wptr;
+	unsigned int status, status3, intstatus, hwfault, rptr, wptr, secvid;
 	unsigned long core_rate = 0, iface_rate = 0;
 	bool core_on = false, iface_on = false;
 
@@ -1377,14 +1428,17 @@ static void a5xx_log_start_state(struct adreno_device *adreno_dev)
 	kgsl_regread(device, A5XX_CP_HW_FAULT, &hwfault);
 	kgsl_regread(device, A5XX_CP_RB_RPTR, &rptr);
 	kgsl_regread(device, A5XX_CP_RB_WPTR, &wptr);
+	kgsl_regread(device, A5XX_RBBM_SECVID_TRUST_CNTL, &secvid);
 
 	dev_info(device->dev,
-		 "a5xx start state: core=%lu core_on=%d iface=%lu iface_on=%d gx_on=%d RBBM_STATUS=%08x STATUS3=%08x INT0=%08x CP_RPTR=%x CP_WPTR=%x HWF=%08x\n",
+		 "a5xx start state: core=%lu core_on=%d iface=%lu iface_on=%d gx_on=%d RBBM_STATUS=%08x STATUS3=%08x INT0=%08x CP_RPTR=%x CP_WPTR=%x HWF=%08x SECVID=%08x\n",
 		 core_rate, core_on, iface_rate, iface_on, adreno_gx_is_on(adreno_dev),
-		 status, status3, intstatus, rptr, wptr, hwfault);
+		 status, status3, intstatus, rptr, wptr, hwfault, secvid);
 	a5xx_log_raw_state(adreno_dev);
 	gpucc_sdm660_dump_now("a5xx-start");
 }
+
+#define KTRACE(name) pr_info("KGSLTRACE a5xx: %s\n", name)
 
 static int a5xx_start(struct adreno_device *adreno_dev)
 {
@@ -1392,15 +1446,36 @@ static int a5xx_start(struct adreno_device *adreno_dev)
 	const struct adreno_a5xx_core *a5xx_core = to_a5xx_core(adreno_dev);
 	unsigned int bit;
 	int ret;
+	unsigned int rbbm, status3;
 
 	a5xx_log_start_state(adreno_dev);
 
-	ret = kgsl_mmu_start(device);
-	if (ret)
-		return ret;
+	if (!a5xx_gpu_bus_alive(adreno_dev, &rbbm, &status3)) {
+		gpucc_sdm660_dump_now("a5xx-dead");
+		dev_err(device->dev,
+			"a5xx start: GPU bus dead (RBBM_STATUS=%08x STATUS3=%08x); aborting instead of hanging the interconnect\n",
+			rbbm, status3);
+		return -EIO;
+	}
 
+	KTRACE("bus alive, mmu start next");
+	dev_info(device->dev, "a5xx start: kgsl_mmu_start begin\n");
+	ret = kgsl_mmu_start(device);
+	if (ret) {
+		dev_err(device->dev, "a5xx start: kgsl_mmu_start failed: %d\n",
+			ret);
+		return ret;
+	}
+	dev_info(device->dev, "a5xx start: kgsl_mmu_start done\n");
+	KTRACE("mmu start returned");
+
+	dev_info(device->dev, "a5xx start: bus counters begin\n");
 	adreno_get_bus_counters(adreno_dev);
+	dev_info(device->dev, "a5xx start: bus counters done\n");
+	dev_info(device->dev, "a5xx start: perfcounter restore begin\n");
 	adreno_perfcounter_restore(adreno_dev);
+	dev_info(device->dev, "a5xx start: perfcounter restore done\n");
+	KTRACE("perfcounter restore returned");
 
 	if (adreno_is_a530(adreno_dev) &&
 			ADRENO_FEATURE(adreno_dev, ADRENO_LM))
@@ -1409,24 +1484,39 @@ static int a5xx_start(struct adreno_device *adreno_dev)
 			&adreno_dev->lm_threshold_count, NULL);
 
 	/* Enable 64 bit addressing */
+	dev_info(device->dev, "a5xx: 64bit cp\n");
 	kgsl_regwrite(device, A5XX_CP_ADDR_MODE_CNTL, 0x1);
+	dev_info(device->dev, "a5xx: 64bit vsc\n");
 	kgsl_regwrite(device, A5XX_VSC_ADDR_MODE_CNTL, 0x1);
+	dev_info(device->dev, "a5xx: 64bit gras\n");
 	kgsl_regwrite(device, A5XX_GRAS_ADDR_MODE_CNTL, 0x1);
+	dev_info(device->dev, "a5xx: 64bit rb\n");
 	kgsl_regwrite(device, A5XX_RB_ADDR_MODE_CNTL, 0x1);
+	dev_info(device->dev, "a5xx: 64bit pc\n");
 	kgsl_regwrite(device, A5XX_PC_ADDR_MODE_CNTL, 0x1);
+	dev_info(device->dev, "a5xx: 64bit hlsq\n");
 	kgsl_regwrite(device, A5XX_HLSQ_ADDR_MODE_CNTL, 0x1);
+	dev_info(device->dev, "a5xx: 64bit vfd\n");
 	kgsl_regwrite(device, A5XX_VFD_ADDR_MODE_CNTL, 0x1);
+	dev_info(device->dev, "a5xx: 64bit vpc\n");
 	kgsl_regwrite(device, A5XX_VPC_ADDR_MODE_CNTL, 0x1);
+	dev_info(device->dev, "a5xx: 64bit uche\n");
 	kgsl_regwrite(device, A5XX_UCHE_ADDR_MODE_CNTL, 0x1);
+	dev_info(device->dev, "a5xx: 64bit sp\n");
 	kgsl_regwrite(device, A5XX_SP_ADDR_MODE_CNTL, 0x1);
+	dev_info(device->dev, "a5xx: 64bit tpl1\n");
 	kgsl_regwrite(device, A5XX_TPL1_ADDR_MODE_CNTL, 0x1);
+	dev_info(device->dev, "a5xx: 64bit secvid\n");
 	kgsl_regwrite(device, A5XX_RBBM_SECVID_TSB_ADDR_MODE_CNTL, 0x1);
+	KTRACE("addr mode 64bit");
 
 	_setup_throttling_counters(adreno_dev);
+	KTRACE("throttling counters");
 
 	/* Set up VBIF registers from the GPU core definition */
 	kgsl_regmap_multi_write(&device->regmap, a5xx_core->vbif,
 		a5xx_core->vbif_count);
+	KTRACE("vbif regs");
 
 	/* Make all blocks contribute to the GPU BUSY perf counter */
 	kgsl_regwrite(device, A5XX_RBBM_PERFCTR_GPU_BUSY_MASKED, 0xFFFFFFFF);
@@ -1439,6 +1529,7 @@ static int a5xx_start(struct adreno_device *adreno_dev)
 	 * useful information on failure
 	 */
 	kgsl_regwrite(device, A5XX_RBBM_AHB_CNTL0, 0x00000001);
+	KTRACE("rbbm ahb cntl0");
 
 	if (ADRENO_QUIRK(adreno_dev, ADRENO_QUIRK_FAULT_DETECT_MASK)) {
 		/*
@@ -1474,6 +1565,7 @@ static int a5xx_start(struct adreno_device *adreno_dev)
 
 	/* Turn on performance counters */
 	kgsl_regwrite(device, A5XX_RBBM_PERFCTR_CNTL, 0x01);
+	KTRACE("perfctr cntl");
 
 	/*
 	 * This is to increase performance by restricting VFD's cache access,
@@ -1498,6 +1590,7 @@ static int a5xx_start(struct adreno_device *adreno_dev)
 			adreno_dev->uche_gmem_base +
 			adreno_dev->gpucore->gmem_size - 1);
 	kgsl_regwrite(device, A5XX_UCHE_GMEM_RANGE_MAX_HI, 0x0);
+	KTRACE("uche gmem range");
 
 	/*
 	 * Below CP registers are 0x0 by default, program init
@@ -1560,6 +1653,7 @@ static int a5xx_start(struct adreno_device *adreno_dev)
 	 * independently
 	 */
 	kgsl_regwrite(device, A5XX_UCHE_MODE_CNTL, BIT(29));
+	KTRACE("uche mode cntl");
 	/* Set the USE_RETENTION_FLOPS chicken bit */
 	kgsl_regwrite(device, A5XX_CP_CHICKEN_DBG, 0x02000000);
 
@@ -1592,9 +1686,11 @@ static int a5xx_start(struct adreno_device *adreno_dev)
 	} else {
 		/* if not in ISDB mode enable ME/PFP split notification */
 		kgsl_regwrite(device, A5XX_RBBM_AHB_CNTL1, 0xA6FFFFFF);
+		KTRACE("ahb cntl1");
 	}
 
 	kgsl_regwrite(device, A5XX_RBBM_AHB_CNTL2, 0x0000003F);
+	KTRACE("ahb cntl2");
 	bit = adreno_dev->highest_bank_bit ?
 		(adreno_dev->highest_bank_bit - 13) & 0x03 : 0;
 	/*
@@ -1634,9 +1730,13 @@ static int a5xx_start(struct adreno_device *adreno_dev)
 			(KGSL_IOMMU_SECURE_SIZE(&device->mmu) / SZ_4K)));
 	}
 
+	KTRACE("preemption start");
 	a5xx_preemption_start(adreno_dev);
+	KTRACE("protect init");
 	a5xx_protect_init(adreno_dev);
 
+	KTRACE("a5xx start complete");
+	dev_info(device->dev, "a5xx start: done\n");
 	return 0;
 }
 
@@ -1735,15 +1835,20 @@ static int a5xx_post_start(struct adreno_device *adreno_dev)
 
 static int a5xx_gpmu_init(struct adreno_device *adreno_dev)
 {
+	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
 	int ret;
+
+	dev_info(device->dev, "a5xx gpmu: init begin\n");
 
 	/* Set up LM before initializing the GPMU */
 	a5xx_lm_init(adreno_dev);
 
 	/* Enable SPTP based power collapse before enabling GPMU */
 	a5xx_enable_pc(adreno_dev);
+	dev_info(device->dev, "a5xx gpmu: lm/pc done\n");
 
 	ret = a5xx_gpmu_start(adreno_dev);
+	dev_info(device->dev, "a5xx gpmu: start ret=%d\n", ret);
 	if (ret)
 		return ret;
 
@@ -1775,6 +1880,7 @@ static int a5xx_microcode_load(struct adreno_device *adreno_dev)
 	const struct adreno_a5xx_core *a5xx_core = to_a5xx_core(adreno_dev);
 	uint64_t gpuaddr;
 	unsigned int status, status3;
+	int ret;
 
 	kgsl_regread(device, A5XX_RBBM_STATUS, &status);
 	kgsl_regread(device, A5XX_RBBM_STATUS3, &status3);
@@ -1798,14 +1904,30 @@ static int a5xx_microcode_load(struct adreno_device *adreno_dev)
 	 * not support secure mode.
 	 */
 	if (!device->mmu.secured &&
-	    !of_get_child_by_name(device->pdev->dev.of_node, "zap-shader"))
+	    !of_get_child_by_name(device->pdev->dev.of_node, "zap-shader")) {
+		dev_info(device->dev,
+			 "a5xx microcode: zap not required (secured=%d)\n",
+			 device->mmu.secured);
 		return 0;
+	}
+
+	dev_info(device->dev,
+		 "a5xx microcode: zap load begin (zap_loaded=%d secured=%d)\n",
+		 adreno_dev->zap_loaded, device->mmu.secured);
 
 	if (adreno_dev->zap_loaded && !(ADRENO_FEATURE(adreno_dev,
-		ADRENO_CPZ_RETENTION)))
-		return a5xx_zap_shader_resume(device);
+		ADRENO_CPZ_RETENTION))) {
+		ret = a5xx_zap_shader_resume(device);
+		dev_info(device->dev, "a5xx microcode: zap resume ret=%d\n",
+			 ret);
+		return ret;
+	}
 
-	return adreno_zap_shader_load(adreno_dev, a5xx_core->zap_name);
+	ret = adreno_zap_shader_load(adreno_dev, a5xx_core->zap_name);
+	dev_info(device->dev,
+		 "a5xx microcode: zap load ret=%d zap_loaded=%d\n",
+		 ret, adreno_dev->zap_loaded);
+	return ret;
 }
 
 static int _me_init_ucode_workarounds(struct adreno_device *adreno_dev)
@@ -1949,6 +2071,7 @@ static int a5xx_rb_start(struct adreno_device *adreno_dev)
 	struct adreno_ringbuffer *rb;
 	uint64_t addr;
 	unsigned int *cmds;
+	unsigned int secvid = 0;
 	int ret, i;
 
 	/* Clear all the ringbuffers */
@@ -1985,31 +2108,51 @@ static int a5xx_rb_start(struct adreno_device *adreno_dev)
 		upper_32_bits(rb->buffer_desc->gpuaddr));
 
 	ret = a5xx_microcode_load(adreno_dev);
-	if (ret)
+	if (ret) {
+		dev_err(device->dev, "a5xx rb start: microcode load failed: %d\n",
+			ret);
 		return ret;
+	}
+	dev_info(device->dev, "a5xx rb start: microcode loaded (zap_loaded=%d)\n",
+		 adreno_dev->zap_loaded);
 
 	/* clear ME_HALT to start micro engine */
 
 	kgsl_regwrite(device, A5XX_CP_ME_CNTL, 0);
 
 	ret = a5xx_send_me_init(adreno_dev, rb);
-	if (ret)
+	if (ret) {
+		dev_err(device->dev, "a5xx rb start: ME init failed: %d\n", ret);
 		return ret;
+	}
+	dev_info(device->dev, "a5xx rb start: ME init done\n");
 
 	/* Run the critical packets if we need to */
 	if (ADRENO_QUIRK(adreno_dev, ADRENO_QUIRK_CRITICAL_PACKETS)) {
 		ret = a5xx_critical_packet_submit(adreno_dev, rb);
-		if (ret)
+		if (ret) {
+			dev_err(device->dev,
+				"a5xx rb start: critical packets failed: %d\n",
+				ret);
 			return ret;
+		}
 	}
 
 	/*
 	 * Try to execute the zap shader if it exists, otherwise just try
 	 * directly writing to the control register
 	 */
-	if (!adreno_dev->zap_loaded)
-		kgsl_regwrite(device, A5XX_RBBM_SECVID_TRUST_CNTL, 0);
-	else {
+	if (!adreno_dev->zap_loaded) {
+		/*
+		 * exp94: the SECVID_TRUST_CNTL store right after ME init
+		 * wedges one CPU (no NMI response) and stalls RCU.  Leave
+		 * the register as the bootloader left it and see whether the
+		 * GPMU still comes up.
+		 */
+		dev_info(device->dev,
+			 "a5xx rb start: secvid write skipped (exp94)\n");
+		(void)secvid;
+	} else {
 		cmds = adreno_ringbuffer_allocspace(rb, 2);
 		if (IS_ERR(cmds))
 			return  PTR_ERR(cmds);
@@ -2026,15 +2169,22 @@ static int a5xx_rb_start(struct adreno_device *adreno_dev)
 				return ret;
 			}
 		}
+		dev_info(device->dev,
+			 "a5xx rb start: zap secure-mode switch ret=%d\n",
+			 ret);
 	}
 
 	ret = a5xx_gpmu_init(adreno_dev);
-	if (ret)
+	if (ret) {
+		dev_err(device->dev, "a5xx rb start: gpmu init failed: %d\n",
+			ret);
 		return ret;
+	}
 
-	a5xx_post_start(adreno_dev);
+	ret = a5xx_post_start(adreno_dev);
+	dev_info(device->dev, "a5xx rb start: post_start ret=%d\n", ret);
 
-	return 0;
+	return ret;
 }
 
 /*

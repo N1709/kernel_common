@@ -1876,9 +1876,11 @@ void adreno_get_bus_counters(struct adreno_device *adreno_dev)
 		return;
 
 	/* VBIF waiting for RAM */
+	dev_info(device->dev, "bus counters: vbif_pwr begin\n");
 	ret |= adreno_perfcounter_kernel_get(adreno_dev,
 		KGSL_PERFCOUNTER_GROUP_VBIF_PWR, 0,
 		&adreno_dev->starved_ram_lo, NULL);
+	dev_info(device->dev, "bus counters: vbif_pwr done\n");
 
 	/* Target has GBIF */
 	if (adreno_is_gen8(adreno_dev) || adreno_is_gen7(adreno_dev) ||
@@ -1908,10 +1910,12 @@ void adreno_get_bus_counters(struct adreno_device *adreno_dev)
 			&adreno_dev->ram_cycles_lo_ch1_write, NULL);
 	} else {
 		/* VBIF DDR cycles */
+		dev_info(device->dev, "bus counters: vbif_axi begin\n");
 		ret |= adreno_perfcounter_kernel_get(adreno_dev,
 			KGSL_PERFCOUNTER_GROUP_VBIF,
 			VBIF_AXI_TOTAL_BEATS,
 			&adreno_dev->ram_cycles_lo, NULL);
+		dev_info(device->dev, "bus counters: vbif_axi done\n");
 	}
 
 	if (ret)
@@ -3425,8 +3429,24 @@ static int adreno_gpu_clock_set(struct kgsl_device *device, u32 pwrlevel)
 	struct kgsl_pwrlevel *pl = &pwr->pwrlevels[pwrlevel];
 	int ret;
 
+	dev_info(device->dev, "whyred-exp72 clkset level=%u freq=%u\n",
+		pwrlevel, pl->gpu_freq);
+
 	if (ops->gpu_clock_set)
 		return ops->gpu_clock_set(adreno_dev, pwrlevel);
+
+	/*
+	 * whyred exp74: GPUCC can lose the PLL programming while the GPU
+	 * rail is off, but the clock framework still caches the last
+	 * requested rate.  A set_rate() to that same rate is a no-op and
+	 * leaves the PLL dead, so force a transition through XO first.
+	 */
+	if (pl->gpu_freq && clk_get_rate(pwr->grp_clks[0]) == pl->gpu_freq) {
+		dev_info(device->dev,
+			"whyred-exp74 clkset refresh %u via 19200000\n",
+			pl->gpu_freq);
+		clk_set_rate(pwr->grp_clks[0], 19200000);
+	}
 
 	ret = clk_set_rate(pwr->grp_clks[0], pl->gpu_freq);
 	if (ret)

@@ -15,6 +15,7 @@
 #include <drm/drm_fourcc.h>
 #include <drm/drm_managed.h>
 #include <drm/drm_probe_helper.h>
+#include <drm/drm_property.h>
 #include <drm/drm_vblank.h>
 
 #include "mdp5_kms.h"
@@ -1316,6 +1317,37 @@ void mdp5_crtc_wait_for_commit_done(struct drm_crtc *crtc)
 }
 
 /* initialize crtc */
+
+/* capabilities blob parsed by the SDM display HAL (libsdedrm) */
+static void mdp5_crtc_create_capabilities(struct drm_crtc *crtc)
+{
+	struct drm_device *dev = crtc->dev;
+	struct drm_property_blob *blob;
+	struct drm_property *prop;
+	static const char caps[] =
+		"max_blendstages=1\n"
+		"has_src_split=0\n"
+		"qseed_type=2\n";
+
+	blob = drm_property_create_blob(dev, sizeof(caps), caps);
+	if (IS_ERR(blob)) {
+		DRM_ERROR("failed to create crtc capabilities blob: %ld\n",
+			  PTR_ERR(blob));
+		return;
+	}
+
+	prop = drm_property_create(dev,
+			DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB,
+			"capabilities", 0);
+	if (!prop) {
+		DRM_ERROR("failed to create crtc capabilities property\n");
+		drm_property_blob_put(blob);
+		return;
+	}
+
+	drm_object_attach_property(&crtc->base, prop, blob->base.id);
+}
+
 struct drm_crtc *mdp5_crtc_init(struct drm_device *dev,
 				struct drm_plane *plane,
 				struct drm_plane *cursor_plane, int id)
@@ -1354,6 +1386,8 @@ struct drm_crtc *mdp5_crtc_init(struct drm_device *dev,
 		return ERR_PTR(ret);
 
 	drm_crtc_helper_add(crtc, &mdp5_crtc_helper_funcs);
+
+	mdp5_crtc_create_capabilities(crtc);
 
 	return crtc;
 }

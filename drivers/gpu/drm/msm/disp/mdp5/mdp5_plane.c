@@ -12,11 +12,17 @@
 #include <drm/drm_framebuffer.h>
 #include <drm/drm_gem_atomic_helper.h>
 #include <drm/drm_print.h>
+#include <drm/drm_property.h>
 
 #include "mdp5_kms.h"
 
 struct mdp5_plane {
 	struct drm_plane base;
+
+	/* SDE style properties handed over to the vendor display HAL. */
+	struct drm_property *csc_property;
+	struct drm_property *scaler_property;
+	struct drm_property *scaler_v2_property;
 };
 #define to_mdp5_plane(x) container_of(x, struct mdp5_plane, base)
 
@@ -123,6 +129,85 @@ static void mdp5_plane_destroy_state(struct drm_plane *plane,
 	kfree(pstate);
 }
 
+/*
+ * The vendor display HAL writes the CSC matrix and the scaler configuration
+ * as blob properties on every atomic commit.  Those properties have to be
+ * accepted here, otherwise the whole commit is rejected with -EINVAL and
+ * nothing is ever programmed to the display.
+ */
+static int mdp5_plane_atomic_set_property(struct drm_plane *plane,
+		struct drm_plane_state *state,
+		struct drm_property *property, uint64_t value)
+{
+	struct mdp5_plane *mdp5_plane = to_mdp5_plane(plane);
+	struct mdp5_plane_state *pstate = to_mdp5_plane_state(state);
+
+	if (property == mdp5_plane->csc_property) {
+		pstate->csc_config = value;
+		drm_info(plane->dev, "plane %s: set %s = 0x%llx\n",
+			 plane->name, property->name, value);
+		return 0;
+	}
+
+	if (property == mdp5_plane->scaler_property) {
+		pstate->scaler_config = value;
+		drm_info(plane->dev, "plane %s: set %s = 0x%llx\n",
+			 plane->name, property->name, value);
+		return 0;
+	}
+
+	if (property == mdp5_plane->scaler_v2_property) {
+		pstate->scaler_v2_config = value;
+		drm_info(plane->dev, "plane %s: set %s = 0x%llx\n",
+			 plane->name, property->name, value);
+		return 0;
+	}
+
+	return -EINVAL;
+}
+
+/*
+ * Read back the SDE specific properties.
+ *
+ * The vendor display HAL enumerates the properties of a plane with
+ * drmModeObjectGetProperties().  The DRM core answers such a request through
+ * drm_atomic_get_property(), which refuses every property the driver does
+ * not implement in ->atomic_get_property().  Without this hook the whole
+ * ioctl fails with -EINVAL, the HAL then skips the plane completely and the
+ * VIG pipe is reported with max_linewidth = 0, which makes the composition
+ * fail with "Max scaling setting is invalid!" (Error = 10).
+ */
+static int mdp5_plane_atomic_get_property(struct drm_plane *plane,
+		const struct drm_plane_state *state,
+		struct drm_property *property, uint64_t *val)
+{
+	struct mdp5_plane *mdp5_plane = to_mdp5_plane(plane);
+	const struct mdp5_plane_state *pstate = to_mdp5_plane_state(state);
+
+	if (property == mdp5_plane->csc_property) {
+		*val = pstate->csc_config;
+		drm_info(plane->dev, "plane %s: get %s = 0x%llx\n",
+			 plane->name, property->name, *val);
+		return 0;
+	}
+
+	if (property == mdp5_plane->scaler_property) {
+		*val = pstate->scaler_config;
+		drm_info(plane->dev, "plane %s: get %s = 0x%llx\n",
+			 plane->name, property->name, *val);
+		return 0;
+	}
+
+	if (property == mdp5_plane->scaler_v2_property) {
+		*val = pstate->scaler_v2_config;
+		drm_info(plane->dev, "plane %s: get %s = 0x%llx\n",
+			 plane->name, property->name, *val);
+		return 0;
+	}
+
+	return -EINVAL;
+}
+
 static const struct drm_plane_funcs mdp5_plane_funcs = {
 		.update_plane = drm_atomic_helper_update_plane,
 		.disable_plane = drm_atomic_helper_disable_plane,
@@ -130,6 +215,8 @@ static const struct drm_plane_funcs mdp5_plane_funcs = {
 		.atomic_duplicate_state = mdp5_plane_duplicate_state,
 		.atomic_destroy_state = mdp5_plane_destroy_state,
 		.atomic_print_state = mdp5_plane_atomic_print_state,
+		.atomic_set_property = mdp5_plane_atomic_set_property,
+		.atomic_get_property = mdp5_plane_atomic_get_property,
 };
 
 static int mdp5_plane_prepare_fb(struct drm_plane *plane,
@@ -1022,8 +1109,127 @@ static const uint32_t mdp5_plane_formats[] = {
 };
 
 /* initialize plane */
+#define MDP5_PLANE_CAPS_MAX_LEN	1024
+
+/*
+ * The vendor display HAL (SDM Pie era libsdedrm) classifies every DRM plane
+ * by looking up a set of SDE specific *property names* on the plane object:
+ *
+ *   "csc_v1"     -> plane has a colour space converter
+ *   "scaler_v1"  -> plane has a legacy scaler
+ *   "scaler_v2"  -> plane has the QSEED scaler
+ *
+ * A plane that has both a csc and a scaler is reported as a VIG pipe, a
+ * plane whose core DRM "type" property is DRM_PLANE_TYPE_CURSOR is reported
+ * as the cursor pipe and everything else is reported as a plain DMA pipe.
+ *
+ * With every plane reported as DMA the HAL has no VIG pipe to compose with
+ * and CompManager::Prepare() fails with "Composition strategies exhausted",
+ * which keeps surfaceflinger from ever completing the boot.
+ *
+ * The upstream mdp5 driver never created these properties (the SDE display
+ * stack they belong to is not part of mainline), so expose them here with the
+ * same semantics the vendor stack expects.  Only the pipe that really has
+ * both the CSC and the scaler block (the VIG pipe) gets them, the RGB, DMA
+ * and cursor pipes stay unadorned.
+ */
+static void mdp5_plane_create_sde_properties(struct drm_plane *plane,
+					     uint32_t caps)
+{
+	struct mdp5_plane *mdp5_plane = to_mdp5_plane(plane);
+	struct drm_property *prop;
+
+	/* The cursor pipe is reported as CURSOR by the HAL on its own. */
+	if (caps & MDP_PIPE_CAP_CURSOR)
+		return;
+
+	/* Only the VIG pipe has both the CSC and the scaler block. */
+	if (!(caps & MDP_PIPE_CAP_CSC) || !(caps & MDP_PIPE_CAP_SCALE))
+		return;
+
+	/*
+	 * The pipe can run the colour space converter.  The property has to
+	 * stay writable, the HAL writes the CSC configuration on every commit.
+	 *
+	 * The value is the *address* of the configuration struct inside the
+	 * HAL process, exactly like the 4.4 SDE driver which installed these
+	 * properties as volatile ranges (min = 0, max = ~0).  A blob property
+	 * would reject that address with -EINVAL and every atomic commit
+	 * would fail.
+	 */
+	prop = drm_property_create_range(plane->dev, DRM_MODE_PROP_ATOMIC,
+			"csc_v1", 0, (u64)~0ULL);
+	if (prop) {
+		drm_object_attach_property(&plane->base, prop, 0);
+		mdp5_plane->csc_property = prop;
+	}
+
+	/* The pipe can scale (QSEED). */
+	prop = drm_property_create_range(plane->dev, DRM_MODE_PROP_ATOMIC,
+			"scaler_v1", 0, (u64)~0ULL);
+	if (prop) {
+		drm_object_attach_property(&plane->base, prop, 0);
+		mdp5_plane->scaler_property = prop;
+	}
+
+	prop = drm_property_create_range(plane->dev, DRM_MODE_PROP_ATOMIC,
+			"scaler_v2", 0, (u64)~0ULL);
+	if (prop) {
+		drm_object_attach_property(&plane->base, prop, 0);
+		mdp5_plane->scaler_v2_property = prop;
+	}
+}
+
+static void mdp5_plane_create_capabilities(struct drm_plane *plane)
+{
+	struct drm_device *dev = plane->dev;
+	struct drm_property_blob *blob;
+	struct drm_property *prop;
+	char *caps;
+	size_t len = 0;
+	u32 i;
+
+	caps = kzalloc(MDP5_PLANE_CAPS_MAX_LEN, GFP_KERNEL);
+	if (!caps)
+		return;
+
+	len = scnprintf(caps, MDP5_PLANE_CAPS_MAX_LEN, "pixel_formats=");
+	for (i = 0; i < ARRAY_SIZE(mdp5_plane_formats) &&
+			len < MDP5_PLANE_CAPS_MAX_LEN - 8; i++) {
+		u32 fmt = mdp5_plane_formats[i];
+
+		len += scnprintf(caps + len, MDP5_PLANE_CAPS_MAX_LEN - len,
+				"%c%c%c%c ", fmt & 0xff, (fmt >> 8) & 0xff,
+				(fmt >> 16) & 0xff, (fmt >> 24) & 0xff);
+	}
+	len += scnprintf(caps + len, MDP5_PLANE_CAPS_MAX_LEN - len,
+			"\nmax_linewidth=2560\nmax_upscale=1\nmax_downscale=1\n"
+			"max_horizontal_deci=0\nmax_vertical_deci=0\n"
+			"plane_unavailability=0\n");
+
+	blob = drm_property_create_blob(dev, len, caps);
+	kfree(caps);
+	if (IS_ERR(blob)) {
+		DRM_ERROR("failed to create capabilities blob: %ld\n",
+				PTR_ERR(blob));
+		return;
+	}
+
+	prop = drm_property_create(dev,
+			DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB,
+			"capabilities", 0);
+	if (!prop) {
+		DRM_ERROR("failed to create capabilities property\n");
+		drm_property_blob_put(blob);
+		return;
+	}
+
+	/* blob reference is kept alive for userspace to read it */
+	drm_object_attach_property(&plane->base, prop, blob->base.id);
+}
+
 struct drm_plane *mdp5_plane_init(struct drm_device *dev,
-				  enum drm_plane_type type)
+				  enum drm_plane_type type, uint32_t caps)
 {
 	struct drm_plane *plane = NULL;
 	struct mdp5_plane *mdp5_plane;
@@ -1042,6 +1248,10 @@ struct drm_plane *mdp5_plane_init(struct drm_device *dev,
 	mdp5_plane_install_properties(plane, &plane->base);
 
 	drm_plane_enable_fb_damage_clips(plane);
+
+	mdp5_plane_create_capabilities(plane);
+
+	mdp5_plane_create_sde_properties(plane, caps);
 
 	return plane;
 }

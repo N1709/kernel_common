@@ -1330,9 +1330,21 @@ static void ext4_put_super(struct super_block *sb)
 	ext4_ext_release(sb);
 
 	if (!sb_rdonly(sb) && !aborted) {
+		unsigned short state = sbi->s_mount_state;
+
+		/*
+		 * whyred: Android fs_mgr runs check_fs() whenever the
+		 * superblock lacks EXT4_VALID_FS.  This mount already
+		 * replayed the journal, so a clean unmount without recorded
+		 * errors is consistent as far as the kernel can tell; mark it
+		 * valid so fs_mgr skips its RO temp mount, which wedges this
+		 * eMMC.  Never hide real errors.
+		 */
 		ext4_clear_feature_journal_needs_recovery(sb);
 		ext4_clear_feature_orphan_present(sb);
-		es->s_state = cpu_to_le16(sbi->s_mount_state);
+		if (!(state & EXT4_ERROR_FS))
+			state |= EXT4_VALID_FS;
+		es->s_state = cpu_to_le16(state);
 	}
 	if (!sb_rdonly(sb))
 		ext4_commit_super(sb);

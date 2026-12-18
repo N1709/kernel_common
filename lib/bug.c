@@ -194,7 +194,7 @@ static enum bug_trap_type __report_bug(unsigned long bugaddr, struct pt_regs *re
 	 * extra debugging message it writes before triggering the handler.
 	 */
 	if ((bug->flags & BUGFLAG_NO_CUT_HERE) == 0)
-		printk(KERN_DEFAULT CUT_HERE);
+		printk(KERN_DEFAULT CUT_HERE "caller: %pS\n", (void *)bugaddr);
 
 	if (warning) {
 		/* this is a WARN_ON rather than BUG/BUG_ON */

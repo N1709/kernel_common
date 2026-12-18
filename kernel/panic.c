@@ -769,7 +769,7 @@ void warn_slowpath_fmt(const char *file, int line, unsigned taint,
 	bool rcu = warn_rcu_enter();
 	struct warn_args args;
 
-	pr_warn(CUT_HERE);
+	pr_warn(CUT_HERE "caller: %pS\n", __builtin_return_address(0));
 
 	if (!fmt) {
 		__warn(file, line, __builtin_return_address(0), taint,
@@ -791,7 +791,7 @@ void __warn_printk(const char *fmt, ...)
 	bool rcu = warn_rcu_enter();
 	va_list args;
 
-	pr_warn(CUT_HERE);
+	pr_warn(CUT_HERE "caller: %pS\n", __builtin_return_address(0));
 
 	va_start(args, fmt);
 	vprintk(fmt, args);

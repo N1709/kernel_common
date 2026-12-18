@@ -101,10 +101,13 @@
 		ramoops@a0000000 {
 			compatible = "ramoops";
 			reg = <0x0 0xa0000000 0x0 0x400000>;
-			console-size = <0x20000>;
-			record-size = <0x20000>;
-			ftrace-size = <0x0>;
-			pmsg-size = <0x20000>;
+			/*
+			 * exp117: exact stock ArrowOS layout (2 MiB console first,
+			 * then 2 MiB pmsg) so the stock kernel can parse the console
+			 * zone after the APCS watchdog reset.
+			 */
+			console-size = <0x200000>;
+			pmsg-size = <0x200000>;
 		};
 
 		framebuffer_mem: memory@9d400000 {
@@ -210,6 +213,18 @@
 
 &gpucc {
 	status = "okay";
+	vdd_gfx-supply = <&gfx_ldo>;
+};
+
+&{/soc} {
+	gfx_ldo: regulator@506e000 {
+		compatible = "qcom,sdm660-gfx-ldo";
+		reg = <0x0506e000 0x34>;
+		reg-names = "ldo_addr";
+		regulator-name = "msm_gfx_ldo";
+		regulator-min-microvolt = <400000>;
+		regulator-max-microvolt = <925000>;
+	};
 };
 
 /*
@@ -253,9 +268,11 @@
 				      2188000 2724000 3072000 4068000 5184000
 				      5412000 6220000 7216000>;
 
-		zap-shader {
-			memory-region = <&zap_shader_region>;
-		};
+		/* exp88: no zap-shader child so KGSL loads pfp/pm4 only.
+		 * mmu.secured is false (no CONFIG_QCOM_SECURE_BUFFER), so the
+		 * a5xx path reports "zap not required" instead of calling the
+		 * PAS auth that hangs in TZ.
+		 */
 
 		/* Bring-up: 430 MHz ceiling, well inside the 4.4 OPP table. */
 		qcom,gpu-pwrlevels {
@@ -331,6 +348,10 @@
 };
 
 &kgsl_smmu {
+	/*
+	 * exp34: skip-init hung and rebooted the phone at GPU start.
+	 * Keep the normal arm-smmu reset; exp30 proved it survives.
+	 */
 	status = "okay";
 };
 

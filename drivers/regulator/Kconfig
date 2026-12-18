@@ -1720,4 +1720,13 @@ config REGULATOR_QCOM_LABIBB
 	  boost regulator and IBB can be used as a negative boost regulator
 	  for LCD display panel.
 
+config REGULATOR_MSM_GFX_LDO
+	bool "Qualcomm MSM GFX LDO regulator"
+	depends on OF
+	help
+	  Support the MSM graphics LDO/BHS rail used on SDM660 family
+	  SoCs.  The rail is normally driven by the MMSS CPR block; this
+	  driver provides the safe BHS mode and an open-loop LDO mode.
+
+
 endif

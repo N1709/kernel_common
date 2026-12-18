@@ -104,6 +104,15 @@ struct mdp5_plane_state {
 	 * display (ex. DSI command mode display)
 	 */
 	bool needs_dirtyfb;
+
+	/*
+	 * Values of the SDE properties written by the vendor display HAL.
+	 * The HAL writes the address of its own configuration struct into the
+	 * property, the kernel only carries the value around.
+	 */
+	u64 csc_config;
+	u64 scaler_config;
+	u64 scaler_v2_config;
 };
 #define to_mdp5_plane_state(x) \
 		container_of(x, struct mdp5_plane_state, base)
@@ -275,7 +284,7 @@ uint32_t mdp5_plane_get_flush(struct drm_plane *plane);
 enum mdp5_pipe mdp5_plane_pipe(struct drm_plane *plane);
 enum mdp5_pipe mdp5_plane_right_pipe(struct drm_plane *plane);
 struct drm_plane *mdp5_plane_init(struct drm_device *dev,
-				  enum drm_plane_type type);
+				  enum drm_plane_type type, uint32_t caps);
 
 struct mdp5_ctl *mdp5_crtc_get_ctl(struct drm_crtc *crtc);
 uint32_t mdp5_crtc_vblank(struct drm_crtc *crtc);

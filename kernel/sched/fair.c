@@ -5345,8 +5345,22 @@ place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 			load += scale_load_down(curr->load.weight);
 
 		lag *= load + scale_load_down(se->load.weight);
-		if (WARN_ON_ONCE(!load))
+		if (unlikely(!load)) {
+			/* exp124: this runs with rq->lock held.  A synchronous
+			 * WARN enters console_unlock() -> up(&console_sem) ->
+			 * try_to_wake_up(), which needs this rq->lock, so the
+			 * CPU deadlocks (legacy tty0/ramoops/ttyMSM0 consoles
+			 * are registered).  Upstream clamps load to 1 here too.
+			 */
+			static bool whyred_load_warned;
+
+			if (!whyred_load_warned) {
+				whyred_load_warned = true;
+				printk_deferred(KERN_WARNING
+					"place_entity: load=0 clamped (rq lock held)\n");
+			}
 			load = 1;
+		}
 		lag = div_s64(lag, load);
 	}
 

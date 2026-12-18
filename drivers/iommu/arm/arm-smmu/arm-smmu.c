@@ -2349,11 +2349,16 @@ static int __maybe_unused arm_smmu_runtime_resume(struct device *dev)
 	struct arm_smmu_device *smmu = dev_get_drvdata(dev);
 	int ret;
 
+	pr_info("whyred-exp91 smmu resume begin n=%d comm=%s pid=%d\n",
+		smmu->num_clks, current->comm, task_pid_nr(current));
 	ret = clk_bulk_enable(smmu->num_clks, smmu->clks);
+	pr_info("whyred-exp91 smmu clks done ret=%d\n", ret);
 	if (ret)
 		return ret;
 
+	pr_info("whyred-exp91 smmu reset begin\n");
 	arm_smmu_device_reset(smmu);
+	pr_info("whyred-exp91 smmu reset done\n");
 
 	return 0;
 }
@@ -2362,7 +2367,10 @@ static int __maybe_unused arm_smmu_runtime_suspend(struct device *dev)
 {
 	struct arm_smmu_device *smmu = dev_get_drvdata(dev);
 
+	pr_info("whyred-exp91 smmu suspend begin comm=%s pid=%d\n",
+		current->comm, task_pid_nr(current));
 	clk_bulk_disable(smmu->num_clks, smmu->clks);
+	pr_info("whyred-exp91 smmu suspend done\n");
 
 	return 0;
 }

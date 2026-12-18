@@ -540,12 +540,18 @@ static int clk_alpha_pll_enable(struct clk_hw *hw)
 {
 	int ret;
 	struct clk_alpha_pll *pll = to_clk_alpha_pll(hw);
-	u32 val, mask;
+	u32 val, mask, l = 0;
 
 	mask = PLL_OUTCTRL | PLL_RESET_N | PLL_BYPASSNL;
 	ret = regmap_read(pll->clkr.regmap, PLL_MODE(pll), &val);
 	if (ret)
 		return ret;
+
+	if (strstr(clk_hw_get_name(hw), "gpu_pll")) {
+		regmap_read(pll->clkr.regmap, PLL_L_VAL(pll), &l);
+		pr_info("whyred-exp74 pll_enable %s mode=%08x l=%08x\n",
+			clk_hw_get_name(hw), val, l);
+	}
 
 	/* If in FSM mode, just vote for it */
 	if (val & PLL_VOTE_FSM_ENA) {
@@ -585,6 +591,11 @@ static int clk_alpha_pll_enable(struct clk_hw *hw)
 
 	/* Ensure that the write above goes through before returning. */
 	mb();
+
+	if (strstr(clk_hw_get_name(hw), "gpu_pll"))
+		pr_info("whyred-exp74 pll_enable done %s ret=%d\n",
+			clk_hw_get_name(hw), ret);
+
 	return ret;
 }
 
@@ -603,6 +614,10 @@ static void clk_alpha_pll_disable(struct clk_hw *hw)
 		clk_disable_regmap(hw);
 		return;
 	}
+
+	if (strstr(clk_hw_get_name(hw), "gpu_pll"))
+		pr_info("whyred-exp74 pll_disable %s mode=%08x\n",
+			clk_hw_get_name(hw), val);
 
 	mask = PLL_OUTCTRL;
 	regmap_update_bits(pll->clkr.regmap, PLL_MODE(pll), mask, 0);
@@ -766,6 +781,13 @@ static int __clk_alpha_pll_set_rate(struct clk_hw *hw, unsigned long rate,
 		return -EINVAL;
 	}
 
+	if (strstr(clk_hw_get_name(hw), "gpu_pll")) {
+		pr_info("whyred-exp73 pllset %s rate=%lu prate=%lu vco=%d\n",
+			clk_hw_get_name(hw), rate, prate, vco ? vco->val : -1);
+		if (rate >= 900000000)
+			dump_stack();
+	}
+
 	regmap_write(pll->clkr.regmap, PLL_L_VAL(pll), l);
 
 	if (alpha_width > ALPHA_BITWIDTH)
@@ -809,8 +831,12 @@ static long clk_alpha_pll_round_rate(struct clk_hw *hw, unsigned long rate,
 	u32 l, alpha_width = pll_alpha_width(pll);
 	u64 a;
 	unsigned long min_freq, max_freq;
+	unsigned long in_rate = rate;
 
 	rate = alpha_pll_round_rate(rate, *prate, &l, &a, alpha_width);
+	if (strstr(clk_hw_get_name(hw), "gpu_pll"))
+		pr_info("whyred-exp73 pllround %s in=%lu out=%lu\n",
+			clk_hw_get_name(hw), in_rate, rate);
 	if (!pll->vco_table || alpha_pll_find_vco(pll, rate))
 		return rate;
 

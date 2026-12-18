@@ -646,3 +646,15 @@ source "drivers/misc/pvpanic/Kconfig"
 source "drivers/misc/mchp_pci1xxxx/Kconfig"
 source "drivers/misc/keba/Kconfig"
 endmenu
+config QCOM_QSEECOM_STUB
+	tristate "Qualcomm QSEECOM stub (bring-up /dev/qseecom)"
+	help
+	  Minimal /dev/qseecom compatibility device for bring-up.  Do not
+	  enable on production; it does not talk to the secure world.
+
+config ION_COMPAT
+	bool "ION compatibility shim over dma-buf heaps"
+	depends on DMABUF_HEAPS
+	help
+	  Expose the legacy /dev/ion ABI on top of dma-buf heaps.  Needed by
+	  old Qualcomm gralloc blobs which open /dev/ion directly.

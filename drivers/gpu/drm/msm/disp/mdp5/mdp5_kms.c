@@ -420,7 +420,7 @@ static int modeset_init(struct mdp5_kms *mdp5_kms)
 		else
 			type = DRM_PLANE_TYPE_OVERLAY;
 
-		plane = mdp5_plane_init(dev, type);
+		plane = mdp5_plane_init(dev, type, hwpipe->caps);
 		if (IS_ERR(plane)) {
 			ret = PTR_ERR(plane);
 			DRM_DEV_ERROR(dev->dev, "failed to construct plane %d (%d)\n", i, ret);
