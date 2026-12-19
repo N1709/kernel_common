@@ -525,6 +525,12 @@ static int drm_atomic_plane_set_property(struct drm_plane *plane,
 	} else if (property == plane->blend_mode_property) {
 		state->pixel_blend_mode = val;
 	} else if (property == plane->rotation_property) {
+		/*
+		 * The vendor display HAL sends 0 for "no rotation"; treat it
+		 * as the identity rotation instead of rejecting the commit.
+		 */
+		if (!val)
+			val = DRM_MODE_ROTATE_0;
 		if (!is_power_of_2(val & DRM_MODE_ROTATE_MASK)) {
 			drm_dbg_atomic(plane->dev,
 				       "[PLANE:%d:%s] bad rotation bitmask: 0x%llx\n",
@@ -1445,13 +1451,15 @@ retry:
 
 		obj = drm_mode_object_find(dev, file_priv, obj_id, DRM_MODE_OBJECT_ANY);
 		if (!obj) {
-			drm_dbg_atomic(dev, "cannot find object ID %d", obj_id);
+			DRM_ERROR("whyred atomic: cannot find object ID %u (flags=%#x count_objs=%u obj idx=%u)\n",
+				  obj_id, arg->flags, arg->count_objs, i);
 			ret = -ENOENT;
 			goto out;
 		}
 
 		if (!obj->properties) {
-			drm_dbg_atomic(dev, "[OBJECT:%d] has no properties", obj_id);
+			DRM_ERROR("whyred atomic: object ID %u type %u has no properties\n",
+				  obj_id, obj->type);
 			drm_mode_object_put(obj);
 			ret = -ENOENT;
 			goto out;
@@ -1478,9 +1486,20 @@ retry:
 
 			prop = drm_mode_obj_find_prop_id(obj, prop_id);
 			if (!prop) {
-				drm_dbg_atomic(dev,
-					       "[OBJECT:%d] cannot find property ID %d",
-					       obj_id, prop_id);
+				struct drm_property *gprop = NULL;
+				struct drm_property *tmp;
+				const char *gname = "?";
+
+				list_for_each_entry(tmp, &dev->mode_config.property_list, head) {
+					if (tmp->base.id == prop_id) {
+						gprop = tmp;
+						break;
+					}
+				}
+				if (gprop)
+					gname = gprop->name;
+				DRM_ERROR("whyred atomic: object %u (type %u) cannot find property ID %u (global prop name: %s, flags=%#x)\n",
+					  obj_id, obj->type, prop_id, gname, arg->flags);
 				drm_mode_object_put(obj);
 				ret = -ENOENT;
 				goto out;
@@ -1497,6 +1516,11 @@ retry:
 			ret = drm_atomic_set_property(state, file_priv, obj,
 						      prop, prop_value, async_flip);
 			if (ret) {
+				DRM_ERROR("whyred atomic: set_property failed ret=%d obj=%u/%s prop=%u/%s value=%#llx flags=%#x\n",
+					  ret, obj_id, obj->type == DRM_MODE_OBJECT_CRTC ? "crtc" :
+					  obj->type == DRM_MODE_OBJECT_PLANE ? "plane" :
+					  obj->type == DRM_MODE_OBJECT_CONNECTOR ? "connector" : "other",
+					  prop_id, prop->name, (unsigned long long)prop_value, arg->flags);
 				drm_mode_object_put(obj);
 				goto out;
 			}
@@ -1524,6 +1548,9 @@ retry:
 	}
 
 out:
+	if (ret)
+		DRM_ERROR("whyred atomic: ioctl failed ret=%d flags=%#x count_objs=%u copied_objs=%u copied_props=%u\n",
+			  ret, arg->flags, arg->count_objs, copied_objs, copied_props);
 	complete_signaling(dev, state, fence_state, num_fences, !ret);
 
 	if (ret == -EDEADLK) {

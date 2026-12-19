@@ -199,6 +199,20 @@ int msm_atomic_check(struct drm_device *dev, struct drm_atomic_state *state)
 	return drm_atomic_helper_check(dev, state);
 }
 
+/*
+ * whyred bring-up: the vendor SDM/HWC HAL submits commits with
+ * DRM_MODE_ATOMIC_NONBLOCK and treats -EBUSY from
+ * drm_atomic_helper_setup_commit() as a fatal present failure.  Run MSM
+ * commits synchronously so a new frame waits for the previous flip
+ * instead of returning -EBUSY.
+ */
+int msm_atomic_commit(struct drm_device *dev,
+		      struct drm_atomic_state *state,
+		      bool nonblock)
+{
+	return drm_atomic_helper_commit(dev, state, false);
+}
+
 void msm_atomic_commit_tail(struct drm_atomic_state *state)
 {
 	struct drm_device *dev = state->dev;

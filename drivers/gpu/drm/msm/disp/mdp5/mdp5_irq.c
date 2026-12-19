@@ -12,6 +12,13 @@
 #include "msm_drv.h"
 #include "mdp5_kms.h"
 
+/* temporary whyred bring-up diagnostics */
+static atomic_t whyred_irq_cnt = ATOMIC_INIT(0);
+#define WHY_IRQ_TRACE(fmt, ...) do { \
+	if (atomic_inc_return(&whyred_irq_cnt) <= 120) \
+		pr_info("whyred irq: " fmt, ##__VA_ARGS__); \
+} while (0)
+
 void mdp5_set_irqmask(struct mdp_kms *mdp_kms, uint32_t irqmask,
 		uint32_t old_irqmask)
 {
@@ -85,6 +92,7 @@ irqreturn_t mdp5_irq(struct msm_kms *kms)
 
 	enable = mdp5_read(mdp5_kms, REG_MDP5_INTR_EN);
 	status = mdp5_read(mdp5_kms, REG_MDP5_INTR_STATUS) & enable;
+	WHY_IRQ_TRACE("mdp5 enable=%#x status=%#x\n", enable, status);
 	mdp5_write(mdp5_kms, REG_MDP5_INTR_CLEAR, status);
 
 	VERB("status=%08x", status);

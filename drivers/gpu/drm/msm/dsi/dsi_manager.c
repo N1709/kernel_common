@@ -7,6 +7,7 @@
 
 #include "msm_kms.h"
 #include "dsi.h"
+#include "../msm_display_fence.h"
 
 #define DSI_CLOCK_MASTER	DSI_0
 #define DSI_CLOCK_SLAVE		DSI_1
@@ -484,6 +485,14 @@ int msm_dsi_manager_connector_init(struct msm_dsi *msm_dsi,
 		DRM_ERROR("Unable to create bridge connector\n");
 		return PTR_ERR(connector);
 	}
+
+	/*
+	 * The vendor display HAL asks for the retire fence with the CAF
+	 * "RETIRE_FENCE" connector property.
+	 */
+	ret = msm_display_connector_init_props(connector);
+	if (ret)
+		return ret;
 
 	ret = drm_connector_attach_encoder(connector, encoder);
 	if (ret < 0)

@@ -23,6 +23,7 @@ struct mdp5_plane {
 	struct drm_property *csc_property;
 	struct drm_property *scaler_property;
 	struct drm_property *scaler_v2_property;
+	struct drm_property *input_fence_property;
 };
 #define to_mdp5_plane(x) container_of(x, struct mdp5_plane, base)
 
@@ -41,29 +42,125 @@ static bool plane_enabled(struct drm_plane_state *state)
 	return state->visible;
 }
 
-/* helper to install properties which are common to planes and crtcs */
+/*
+ * The vendor display HAL builds one property-name -> property-ID table for
+ * the whole display and reuses those IDs on every plane.  The DRM core
+ * helpers create a fresh property (and ID) for every plane, so all planes
+ * except the one the HAL parsed last fail atomic commits with -ENOENT
+ * ("cannot find property ID ... zpos").  Create each plane property once
+ * per device and attach the very same property object to every plane; the
+ * per-plane initial value is still kept by drm_object_attach_property().
+ */
 static void mdp5_plane_install_properties(struct drm_plane *plane,
 		struct drm_mode_object *obj)
 {
-	unsigned int zpos;
-
-	drm_plane_create_rotation_property(plane,
-					   DRM_MODE_ROTATE_0,
-					   DRM_MODE_ROTATE_0 |
-					   DRM_MODE_ROTATE_180 |
-					   DRM_MODE_REFLECT_X |
-					   DRM_MODE_REFLECT_Y);
-	drm_plane_create_alpha_property(plane);
-	drm_plane_create_blend_mode_property(plane,
+	struct mdp5_kms *mdp5_kms = get_kms(plane);
+	struct drm_device *dev = plane->dev;
+	struct drm_property *prop;
+	unsigned int rotation = DRM_MODE_ROTATE_0;
+	unsigned int supported_rotations =
+			DRM_MODE_ROTATE_0 |
+			DRM_MODE_ROTATE_180 |
+			DRM_MODE_REFLECT_X |
+			DRM_MODE_REFLECT_Y;
+	unsigned int supported_blend_modes =
 			BIT(DRM_MODE_BLEND_PIXEL_NONE) |
 			BIT(DRM_MODE_BLEND_PREMULTI) |
-			BIT(DRM_MODE_BLEND_COVERAGE));
+			BIT(DRM_MODE_BLEND_COVERAGE);
+	unsigned int zpos;
 
-	if (plane->type == DRM_PLANE_TYPE_PRIMARY)
-		zpos = STAGE_BASE;
-	else
-		zpos = STAGE0 + drm_plane_index(plane);
-	drm_plane_create_zpos_property(plane, zpos, 1, 255);
+	if (!mdp5_kms->prop_rotation) {
+		static const struct drm_prop_enum_list props[] = {
+			{ __builtin_ffs(DRM_MODE_ROTATE_0) - 1,   "rotate-0" },
+			{ __builtin_ffs(DRM_MODE_ROTATE_90) - 1,  "rotate-90" },
+			{ __builtin_ffs(DRM_MODE_ROTATE_180) - 1, "rotate-180" },
+			{ __builtin_ffs(DRM_MODE_ROTATE_270) - 1, "rotate-270" },
+			{ __builtin_ffs(DRM_MODE_REFLECT_X) - 1,  "reflect-x" },
+			{ __builtin_ffs(DRM_MODE_REFLECT_Y) - 1,  "reflect-y" },
+		};
+
+		prop = drm_property_create_bitmask(dev, 0, "rotation",
+						   props, ARRAY_SIZE(props),
+						   supported_rotations);
+		if (prop)
+			mdp5_kms->prop_rotation = prop;
+	}
+	if (mdp5_kms->prop_rotation) {
+		drm_object_attach_property(obj, mdp5_kms->prop_rotation,
+					   rotation);
+		if (plane->state)
+			plane->state->rotation = rotation;
+		plane->rotation_property = mdp5_kms->prop_rotation;
+	}
+
+	if (!mdp5_kms->prop_alpha) {
+		prop = drm_property_create_range(dev, 0, "alpha",
+						 0, DRM_BLEND_ALPHA_OPAQUE);
+		if (prop)
+			mdp5_kms->prop_alpha = prop;
+	}
+	if (mdp5_kms->prop_alpha) {
+		drm_object_attach_property(obj, mdp5_kms->prop_alpha,
+					   DRM_BLEND_ALPHA_OPAQUE);
+		if (plane->state)
+			plane->state->alpha = DRM_BLEND_ALPHA_OPAQUE;
+		plane->alpha_property = mdp5_kms->prop_alpha;
+	}
+
+	if (!mdp5_kms->prop_blend_mode) {
+		static const struct drm_prop_enum_list props[] = {
+			{ DRM_MODE_BLEND_PIXEL_NONE, "None" },
+			{ DRM_MODE_BLEND_PREMULTI, "Pre-multiplied" },
+			{ DRM_MODE_BLEND_COVERAGE, "Coverage" },
+		};
+		int i, ret;
+
+		prop = drm_property_create(dev, DRM_MODE_PROP_ENUM,
+					   "pixel blend mode",
+					   ARRAY_SIZE(props));
+		if (prop) {
+			for (i = 0; i < ARRAY_SIZE(props); i++) {
+				if (!(BIT(props[i].type) &
+				      supported_blend_modes))
+					continue;
+				ret = drm_property_add_enum(prop,
+						props[i].type, props[i].name);
+				if (ret) {
+					drm_property_destroy(dev, prop);
+					prop = NULL;
+					break;
+				}
+			}
+		}
+		if (prop)
+			mdp5_kms->prop_blend_mode = prop;
+	}
+	if (mdp5_kms->prop_blend_mode) {
+		drm_object_attach_property(obj, mdp5_kms->prop_blend_mode,
+					   DRM_MODE_BLEND_PREMULTI);
+		if (plane->state)
+			plane->state->pixel_blend_mode =
+						DRM_MODE_BLEND_PREMULTI;
+		plane->blend_mode_property = mdp5_kms->prop_blend_mode;
+	}
+
+	if (!mdp5_kms->prop_zpos) {
+		prop = drm_property_create_range(dev, 0, "zpos", 0, 255);
+		if (prop)
+			mdp5_kms->prop_zpos = prop;
+	}
+	if (mdp5_kms->prop_zpos) {
+		if (plane->type == DRM_PLANE_TYPE_PRIMARY)
+			zpos = STAGE_BASE;
+		else
+			zpos = STAGE0 + drm_plane_index(plane);
+		drm_object_attach_property(obj, mdp5_kms->prop_zpos, zpos);
+		if (plane->state) {
+			plane->state->zpos = zpos;
+			plane->state->normalized_zpos = zpos;
+		}
+		plane->zpos_property = mdp5_kms->prop_zpos;
+	}
 }
 
 static void
@@ -163,6 +260,15 @@ static int mdp5_plane_atomic_set_property(struct drm_plane *plane,
 		return 0;
 	}
 
+	/*
+	 * The acquire fence of the buffer, it is a plain file descriptor
+	 * and not a pointer like the other CAF properties.
+	 */
+	if (property == mdp5_plane->input_fence_property) {
+		pstate->input_fence = value;
+		return 0;
+	}
+
 	return -EINVAL;
 }
 
@@ -202,6 +308,11 @@ static int mdp5_plane_atomic_get_property(struct drm_plane *plane,
 		*val = pstate->scaler_v2_config;
 		drm_info(plane->dev, "plane %s: get %s = 0x%llx\n",
 			 plane->name, property->name, *val);
+		return 0;
+	}
+
+	if (property == mdp5_plane->input_fence_property) {
+		*val = pstate->input_fence;
 		return 0;
 	}
 
@@ -1136,7 +1247,9 @@ static const uint32_t mdp5_plane_formats[] = {
 static void mdp5_plane_create_sde_properties(struct drm_plane *plane,
 					     uint32_t caps)
 {
+	struct mdp5_kms *mdp5_kms = get_kms(plane);
 	struct mdp5_plane *mdp5_plane = to_mdp5_plane(plane);
+	struct drm_device *dev = plane->dev;
 	struct drm_property *prop;
 
 	/* The cursor pipe is reported as CURSOR by the HAL on its own. */
@@ -1156,32 +1269,76 @@ static void mdp5_plane_create_sde_properties(struct drm_plane *plane,
 	 * properties as volatile ranges (min = 0, max = ~0).  A blob property
 	 * would reject that address with -EINVAL and every atomic commit
 	 * would fail.
+	 *
+	 * Share these properties across all VIG pipes: the HAL's property
+	 * table is global, so the same property name must resolve to the same
+	 * property ID on every plane.
 	 */
-	prop = drm_property_create_range(plane->dev, DRM_MODE_PROP_ATOMIC,
-			"csc_v1", 0, (u64)~0ULL);
-	if (prop) {
-		drm_object_attach_property(&plane->base, prop, 0);
-		mdp5_plane->csc_property = prop;
+	if (!mdp5_kms->prop_csc_v1) {
+		prop = drm_property_create_range(dev, DRM_MODE_PROP_ATOMIC,
+				"csc_v1", 0, (u64)~0ULL);
+		if (prop)
+			mdp5_kms->prop_csc_v1 = prop;
+	}
+	if (mdp5_kms->prop_csc_v1) {
+		drm_object_attach_property(&plane->base,
+					   mdp5_kms->prop_csc_v1, 0);
+		mdp5_plane->csc_property = mdp5_kms->prop_csc_v1;
 	}
 
 	/* The pipe can scale (QSEED). */
-	prop = drm_property_create_range(plane->dev, DRM_MODE_PROP_ATOMIC,
-			"scaler_v1", 0, (u64)~0ULL);
-	if (prop) {
-		drm_object_attach_property(&plane->base, prop, 0);
-		mdp5_plane->scaler_property = prop;
+	if (!mdp5_kms->prop_scaler_v1) {
+		prop = drm_property_create_range(dev, DRM_MODE_PROP_ATOMIC,
+				"scaler_v1", 0, (u64)~0ULL);
+		if (prop)
+			mdp5_kms->prop_scaler_v1 = prop;
+	}
+	if (mdp5_kms->prop_scaler_v1) {
+		drm_object_attach_property(&plane->base,
+					   mdp5_kms->prop_scaler_v1, 0);
+		mdp5_plane->scaler_property = mdp5_kms->prop_scaler_v1;
 	}
 
-	prop = drm_property_create_range(plane->dev, DRM_MODE_PROP_ATOMIC,
-			"scaler_v2", 0, (u64)~0ULL);
-	if (prop) {
-		drm_object_attach_property(&plane->base, prop, 0);
-		mdp5_plane->scaler_v2_property = prop;
+	if (!mdp5_kms->prop_scaler_v2) {
+		prop = drm_property_create_range(dev, DRM_MODE_PROP_ATOMIC,
+				"scaler_v2", 0, (u64)~0ULL);
+		if (prop)
+			mdp5_kms->prop_scaler_v2 = prop;
+	}
+	if (mdp5_kms->prop_scaler_v2) {
+		drm_object_attach_property(&plane->base,
+					   mdp5_kms->prop_scaler_v2, 0);
+		mdp5_plane->scaler_v2_property = mdp5_kms->prop_scaler_v2;
+	}
+}
+
+/*
+ * Install the CAF "input_fence" property on every plane.  The value is the
+ * file descriptor of the acquire fence of the buffer.
+ */
+static void mdp5_plane_create_fence_properties(struct drm_plane *plane)
+{
+	struct mdp5_kms *mdp5_kms = get_kms(plane);
+	struct mdp5_plane *mdp5_plane = to_mdp5_plane(plane);
+	struct drm_device *dev = plane->dev;
+	struct drm_property *prop;
+
+	if (!mdp5_kms->prop_input_fence) {
+		prop = drm_property_create_range(dev, DRM_MODE_PROP_ATOMIC,
+				"input_fence", 0, 0x3fffff);
+		if (prop)
+			mdp5_kms->prop_input_fence = prop;
+	}
+	if (mdp5_kms->prop_input_fence) {
+		drm_object_attach_property(&plane->base,
+					   mdp5_kms->prop_input_fence, 0);
+		mdp5_plane->input_fence_property = mdp5_kms->prop_input_fence;
 	}
 }
 
 static void mdp5_plane_create_capabilities(struct drm_plane *plane)
 {
+	struct mdp5_kms *mdp5_kms = get_kms(plane);
 	struct drm_device *dev = plane->dev;
 	struct drm_property_blob *blob;
 	struct drm_property *prop;
@@ -1189,43 +1346,55 @@ static void mdp5_plane_create_capabilities(struct drm_plane *plane)
 	size_t len = 0;
 	u32 i;
 
-	caps = kzalloc(MDP5_PLANE_CAPS_MAX_LEN, GFP_KERNEL);
-	if (!caps)
-		return;
+	/* Shared with the CRTC capabilities property, see mdp5_kms.h. */
+	if (!mdp5_kms->prop_capabilities) {
+		prop = drm_property_create(dev,
+				DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB,
+				"capabilities", 0);
+		if (!prop) {
+			DRM_ERROR("failed to create capabilities property\n");
+			return;
+		}
+		mdp5_kms->prop_capabilities = prop;
+	}
 
-	len = scnprintf(caps, MDP5_PLANE_CAPS_MAX_LEN, "pixel_formats=");
-	for (i = 0; i < ARRAY_SIZE(mdp5_plane_formats) &&
-			len < MDP5_PLANE_CAPS_MAX_LEN - 8; i++) {
-		u32 fmt = mdp5_plane_formats[i];
+	if (!mdp5_kms->plane_caps_blob_id) {
+		caps = kzalloc(MDP5_PLANE_CAPS_MAX_LEN, GFP_KERNEL);
+		if (!caps)
+			return;
 
+		len = scnprintf(caps, MDP5_PLANE_CAPS_MAX_LEN, "pixel_formats=");
+		for (i = 0; i < ARRAY_SIZE(mdp5_plane_formats) &&
+				len < MDP5_PLANE_CAPS_MAX_LEN - 8; i++) {
+			u32 fmt = mdp5_plane_formats[i];
+
+			len += scnprintf(caps + len,
+					MDP5_PLANE_CAPS_MAX_LEN - len,
+					"%c%c%c%c ", fmt & 0xff,
+					(fmt >> 8) & 0xff,
+					(fmt >> 16) & 0xff,
+					(fmt >> 24) & 0xff);
+		}
 		len += scnprintf(caps + len, MDP5_PLANE_CAPS_MAX_LEN - len,
-				"%c%c%c%c ", fmt & 0xff, (fmt >> 8) & 0xff,
-				(fmt >> 16) & 0xff, (fmt >> 24) & 0xff);
-	}
-	len += scnprintf(caps + len, MDP5_PLANE_CAPS_MAX_LEN - len,
-			"\nmax_linewidth=2560\nmax_upscale=1\nmax_downscale=1\n"
-			"max_horizontal_deci=0\nmax_vertical_deci=0\n"
-			"plane_unavailability=0\n");
+				"\nmax_linewidth=2560\nmax_upscale=1\nmax_downscale=1\n"
+				"max_horizontal_deci=0\nmax_vertical_deci=0\n"
+				"plane_unavailability=0\n");
 
-	blob = drm_property_create_blob(dev, len, caps);
-	kfree(caps);
-	if (IS_ERR(blob)) {
-		DRM_ERROR("failed to create capabilities blob: %ld\n",
-				PTR_ERR(blob));
-		return;
-	}
-
-	prop = drm_property_create(dev,
-			DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB,
-			"capabilities", 0);
-	if (!prop) {
-		DRM_ERROR("failed to create capabilities property\n");
-		drm_property_blob_put(blob);
-		return;
+		blob = drm_property_create_blob(dev, len, caps);
+		kfree(caps);
+		if (IS_ERR(blob)) {
+			DRM_ERROR("failed to create capabilities blob: %ld\n",
+					PTR_ERR(blob));
+			return;
+		}
+		/* keep blob reference alive for userspace to read it */
+		mdp5_kms->plane_caps_blob_id = blob->base.id;
 	}
 
-	/* blob reference is kept alive for userspace to read it */
-	drm_object_attach_property(&plane->base, prop, blob->base.id);
+	if (mdp5_kms->plane_caps_blob_id)
+		drm_object_attach_property(&plane->base,
+					   mdp5_kms->prop_capabilities,
+					   mdp5_kms->plane_caps_blob_id);
 }
 
 struct drm_plane *mdp5_plane_init(struct drm_device *dev,
@@ -1252,6 +1421,8 @@ struct drm_plane *mdp5_plane_init(struct drm_device *dev,
 	mdp5_plane_create_capabilities(plane);
 
 	mdp5_plane_create_sde_properties(plane, caps);
+
+	mdp5_plane_create_fence_properties(plane);
 
 	return plane;
 }

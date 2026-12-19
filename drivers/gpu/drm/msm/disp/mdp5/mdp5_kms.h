@@ -17,6 +17,8 @@
 #include "mdp5_ctl.h"
 #include "mdp5_smp.h"
 
+struct drm_property;
+
 struct mdp5_kms {
 	struct mdp_kms base;
 
@@ -35,6 +37,30 @@ struct mdp5_kms {
 
 	struct mdp5_cfg_handler *cfg;
 	uint32_t caps;	/* MDP capabilities (MDP_CAP_XXX bits) */
+
+	/*
+	 * Properties shared by every plane / CRTC of the device.  The vendor
+	 * display HAL (libsdedrm) keeps one global property-name -> property-ID
+	 * table and reuses those IDs on all objects, so every object carrying
+	 * the same property name must expose the very same DRM property ID.
+	 */
+	struct drm_property *prop_rotation;
+	struct drm_property *prop_alpha;
+	struct drm_property *prop_blend_mode;
+	struct drm_property *prop_zpos;
+	struct drm_property *prop_capabilities;
+	struct drm_property *prop_csc_v1;
+	struct drm_property *prop_scaler_v1;
+	struct drm_property *prop_scaler_v2;
+
+	/*
+	 * CAF compatible fence properties, see msm_display_fence.h.
+	 */
+	struct drm_property *prop_output_fence;
+	struct drm_property *prop_output_fence_offset;
+	struct drm_property *prop_input_fence;
+	u32 plane_caps_blob_id;
+	u32 crtc_caps_blob_id;
 
 	/*
 	 * Global private object state, Do not access directly, use
@@ -113,6 +139,9 @@ struct mdp5_plane_state {
 	u64 csc_config;
 	u64 scaler_config;
 	u64 scaler_v2_config;
+
+	/* the acquire fence the HAL attaches to the plane */
+	u64 input_fence;
 };
 #define to_mdp5_plane_state(x) \
 		container_of(x, struct mdp5_plane_state, base)
@@ -143,6 +172,9 @@ struct mdp5_crtc_state {
 	 * writing CTL[n].START until encoder->enable()
 	 */
 	bool defer_start;
+
+	/* the release fence offset the HAL asks for */
+	u64 output_fence_offset;
 };
 #define to_mdp5_crtc_state(x) \
 		container_of(x, struct mdp5_crtc_state, base)

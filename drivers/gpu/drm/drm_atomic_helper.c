@@ -30,6 +30,13 @@
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
+
+/* temporary whyred bring-up diagnostics */
+static atomic_t whyred_trace_cnt = ATOMIC_INIT(0);
+#define WHY_TRACE(fmt, ...) do { \
+	if (atomic_inc_return(&whyred_trace_cnt) <= 400) \
+		pr_info("whyred trace: " fmt, ##__VA_ARGS__); \
+} while (0)
 #include <drm/drm_atomic_uapi.h>
 #include <drm/drm_blend.h>
 #include <drm/drm_bridge.h>
@@ -1843,10 +1850,13 @@ static void commit_tail(struct drm_atomic_state *old_state)
 	 * overreacting over one outlier frame
 	 */
 	start = ktime_get();
+	WHY_TRACE("tail start state=%px\n", old_state);
 
 	drm_atomic_helper_wait_for_fences(dev, old_state, false);
+	WHY_TRACE("tail fences done state=%px\n", old_state);
 
 	drm_atomic_helper_wait_for_dependencies(old_state);
+	WHY_TRACE("tail deps done state=%px\n", old_state);
 
 	/*
 	 * We cannot safely access new_crtc_state after
@@ -1857,10 +1867,12 @@ static void commit_tail(struct drm_atomic_state *old_state)
 		if (new_crtc_state->self_refresh_active)
 			new_self_refresh_mask |= BIT(i);
 
+	WHY_TRACE("tail hw start state=%px\n", old_state);
 	if (funcs && funcs->atomic_commit_tail)
 		funcs->atomic_commit_tail(old_state);
 	else
 		drm_atomic_helper_commit_tail(old_state);
+	WHY_TRACE("tail hw done state=%px\n", old_state);
 
 	commit_time_ms = ktime_ms_delta(ktime_get(), start);
 	if (commit_time_ms > 0)
@@ -1869,6 +1881,7 @@ static void commit_tail(struct drm_atomic_state *old_state)
 						 new_self_refresh_mask);
 
 	drm_atomic_helper_commit_cleanup_done(old_state);
+	WHY_TRACE("tail cleanup done state=%px\n", old_state);
 
 	drm_atomic_state_put(old_state);
 }
@@ -2037,6 +2050,9 @@ int drm_atomic_helper_commit(struct drm_device *dev,
 {
 	int ret;
 
+	WHY_TRACE("commit begin state=%px nonblock=%d allow_modeset=%d\n",
+		  state, nonblock, state->allow_modeset);
+
 	if (state->async_update) {
 		ret = drm_atomic_helper_prepare_planes(dev, state);
 		if (ret)
@@ -2049,8 +2065,10 @@ int drm_atomic_helper_commit(struct drm_device *dev,
 	}
 
 	ret = drm_atomic_helper_setup_commit(state, nonblock);
-	if (ret)
+	if (ret) {
+		WHY_TRACE("commit setup_commit failed ret=%d state=%px\n", ret, state);
 		return ret;
+	}
 
 	INIT_WORK(&state->commit_work, commit_work);
 
@@ -2179,6 +2197,8 @@ static int stall_checks(struct drm_crtc *crtc, bool nonblock)
 			 */
 			if (!completed && nonblock) {
 				spin_unlock(&crtc->commit_lock);
+				WHY_TRACE("setup_commit EBUSY crtc %u(%s) flip_done pending nonblock=%d\n",
+					  crtc->base.id, crtc->name, nonblock);
 				drm_dbg_atomic(crtc->dev,
 					       "[CRTC:%d:%s] busy with a previous commit\n",
 					       crtc->base.id, crtc->name);
@@ -2367,6 +2387,8 @@ int drm_atomic_helper_setup_commit(struct drm_atomic_state *state,
 		 */
 		if (nonblock && old_conn_state->commit &&
 		    !try_wait_for_completion(&old_conn_state->commit->flip_done)) {
+			WHY_TRACE("setup_commit EBUSY connector %u(%s) flip_done pending\n",
+				  conn->base.id, conn->name);
 			drm_dbg_atomic(conn->dev,
 				       "[CONNECTOR:%d:%s] busy with a previous commit\n",
 				       conn->base.id, conn->name);
@@ -2389,6 +2411,8 @@ int drm_atomic_helper_setup_commit(struct drm_atomic_state *state,
 		 */
 		if (nonblock && old_plane_state->commit &&
 		    !try_wait_for_completion(&old_plane_state->commit->flip_done)) {
+			WHY_TRACE("setup_commit EBUSY plane %u(%s) flip_done pending\n",
+				  plane->base.id, plane->name);
 			drm_dbg_atomic(plane->dev,
 				       "[PLANE:%d:%s] busy with a previous commit\n",
 				       plane->base.id, plane->name);
@@ -2435,6 +2459,11 @@ void drm_atomic_helper_wait_for_dependencies(struct drm_atomic_state *old_state)
 	long ret;
 
 	for_each_old_crtc_in_state(old_state, crtc, old_crtc_state, i) {
+		if (old_crtc_state->commit)
+			WHY_TRACE("waitdep crtc %u old_commit=%px hw=%d flip=%d\n",
+				  crtc->base.id, old_crtc_state->commit,
+				  completion_done(&old_crtc_state->commit->hw_done),
+				  completion_done(&old_crtc_state->commit->flip_done));
 		ret = drm_crtc_commit_wait(old_crtc_state->commit);
 		if (ret)
 			drm_err(crtc->dev,

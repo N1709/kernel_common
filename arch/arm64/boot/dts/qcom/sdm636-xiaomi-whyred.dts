@@ -93,6 +93,25 @@
 		};
 	};
 
+	/*
+	 * qseecom (CAF 4.4 driver port).  The properties mirror the stock
+	 * ArrowOS device tree: the CE/QSEE hardware instance is 0, the
+	 * reentrancy phase is 0 and the clock is owned by the secure world.
+	 */
+	qseecom {
+		compatible = "qcom,qseecom";
+		reg = <0x0 0x86d00000 0x0 0x2200000>;
+		reg-names = "secapp-region";
+		qcom,hlos-num-ce-hw-instances = <0x01>;
+		qcom,hlos-ce-hw-instance = <0x00>;
+		qcom,qsee-ce-hw-instance = <0x00>;
+		qcom,disk-encrypt-pipe-pair = <0x02>;
+		qcom,no-clock-support;
+		qcom,appsbl-qseecom-support;
+		qcom,ce-opp-freq = <0xa37d070>;
+		qcom,qsee-reentrancy-support = <0x00>;
+	};
+
 	reserved-memory {
 		#address-cells = <2>;
 		#size-cells = <2>;

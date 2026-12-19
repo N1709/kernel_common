@@ -31,6 +31,8 @@
 #include <drm/drm_probe_helper.h>
 #include <drm/display/drm_dsc.h>
 #include <drm/msm_drm.h>
+
+#include "msm_display_fence.h"
 #include <drm/drm_gem.h>
 
 extern struct fault_attr fail_gem_alloc;
@@ -236,6 +238,17 @@ struct msm_drm_private {
 	 * the sw hangcheck mechanism.
 	 */
 	bool disable_err_irq;
+
+	/*
+	 * CAF compatible display fences, see msm_display_fence.h.
+	 */
+	struct msm_display_fence_ctx fence_ctx;
+
+	/*
+	 * The "RETIRE_FENCE" connector property, shared by all connectors
+	 * of the device.
+	 */
+	struct drm_property *retire_fence_property;
 };
 
 const struct msm_format *mdp_get_format(struct msm_kms *kms, uint32_t format, uint64_t modifier);
@@ -245,6 +258,8 @@ struct msm_pending_timer;
 int msm_atomic_init_pending_timer(struct msm_pending_timer *timer,
 		struct msm_kms *kms, int crtc_idx);
 void msm_atomic_destroy_pending_timer(struct msm_pending_timer *timer);
+int msm_atomic_commit(struct drm_device *dev, struct drm_atomic_state *state,
+		      bool nonblock);
 void msm_atomic_commit_tail(struct drm_atomic_state *state);
 int msm_atomic_check(struct drm_device *dev, struct drm_atomic_state *state);
 struct drm_atomic_state *msm_atomic_state_alloc(struct drm_device *dev);

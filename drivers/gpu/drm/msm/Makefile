@@ -108,6 +108,7 @@ msm-display-y += \
 msm-y += \
 	msm_atomic.o \
 	msm_atomic_tracepoints.o \
+	msm_display_fence.o \
 	msm_debugfs.o \
 	msm_drv.o \
 	msm_fb.o \

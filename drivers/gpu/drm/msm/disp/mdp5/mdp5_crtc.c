@@ -21,6 +21,13 @@
 #include "mdp5_kms.h"
 #include "msm_gem.h"
 
+/* temporary whyred bring-up diagnostics */
+static atomic_t whyred_mdp5_trace_cnt = ATOMIC_INIT(0);
+#define WHY_MDP5_TRACE(fmt, ...) do { \
+	if (atomic_inc_return(&whyred_mdp5_trace_cnt) <= 400) \
+		pr_info("whyred mdp5: " fmt, ##__VA_ARGS__); \
+} while (0)
+
 #define CURSOR_WIDTH	64
 #define CURSOR_HEIGHT	64
 
@@ -138,6 +145,7 @@ static u32 crtc_flush_all(struct drm_crtc *crtc)
 /* if file!=NULL, this is preclose potential cancel-flip path */
 static void complete_flip(struct drm_crtc *crtc, struct drm_file *file)
 {
+	struct msm_drm_private *priv = crtc->dev->dev_private;
 	struct mdp5_crtc_state *mdp5_cstate = to_mdp5_crtc_state(crtc->state);
 	struct mdp5_pipeline *pipeline = &mdp5_cstate->pipeline;
 	struct mdp5_crtc *mdp5_crtc = to_mdp5_crtc(crtc);
@@ -150,10 +158,17 @@ static void complete_flip(struct drm_crtc *crtc, struct drm_file *file)
 	event = mdp5_crtc->event;
 	if (event) {
 		mdp5_crtc->event = NULL;
+		WHY_MDP5_TRACE("complete_flip crtc=%s event=%px\n", crtc->name, event);
 		DBG("%s: send event: %p", crtc->name, event);
 		drm_crtc_send_vblank_event(crtc, event);
 	}
 	spin_unlock_irqrestore(&dev->event_lock, flags);
+
+	/*
+	 * The frame has been scanned out, the buffers it used can be
+	 * released.
+	 */
+	msm_display_fence_signal(priv);
 
 	if (ctl && !crtc->state->enable) {
 		/* set STAGE_UNUSED for all layers */
@@ -495,6 +510,7 @@ static void mdp5_crtc_atomic_disable(struct drm_crtc *crtc,
 	unsigned long flags;
 
 	DBG("%s", crtc->name);
+	WHY_MDP5_TRACE("atomic_disable crtc=%s\n", crtc->name);
 
 	if (WARN_ON(!mdp5_crtc->enabled))
 		return;
@@ -540,6 +556,8 @@ static void mdp5_crtc_atomic_enable(struct drm_crtc *crtc,
 	struct device *dev = &mdp5_kms->pdev->dev;
 
 	DBG("%s", crtc->name);
+	WHY_MDP5_TRACE("atomic_enable crtc=%s cmd_mode=%d\n",
+		       crtc->name, mdp5_cstate->cmd_mode);
 
 	if (WARN_ON(mdp5_crtc->enabled))
 		return;
@@ -802,6 +820,9 @@ static void mdp5_crtc_atomic_flush(struct drm_crtc *crtc,
 	unsigned long flags;
 
 	DBG("%s: event: %p", crtc->name, crtc->state->event);
+	WHY_MDP5_TRACE("atomic_flush crtc=%s event=%px ctl=%px cmd=%d vbirq=%#x\n",
+		       crtc->name, crtc->state->event, mdp5_cstate->ctl,
+		       mdp5_cstate->cmd_mode, mdp5_cstate->vblank_irqmask);
 
 	WARN_ON(mdp5_crtc->event);
 
@@ -829,6 +850,12 @@ static void mdp5_crtc_atomic_flush(struct drm_crtc *crtc,
 	 */
 	if (mdp5_cstate->cmd_mode)
 		request_pp_done_pending(crtc);
+
+	/*
+	 * The commit is on its way to the hardware, the release fences it
+	 * carries may be signalled after the next vblank.
+	 */
+	msm_display_fence_arm(crtc->dev->dev_private);
 
 	mdp5_crtc->flushed_mask = crtc_flush_all(crtc);
 
@@ -1143,10 +1170,64 @@ static void mdp5_crtc_reset(struct drm_crtc *crtc)
 		__drm_atomic_helper_crtc_reset(crtc, NULL);
 }
 
+/*
+ * The vendor display HAL asks for the release fence with the CAF
+ * "output_fence" CRTC property.  The value is the address of a uint64_t
+ * which holds -1, the kernel creates the fence and writes the new fence
+ * descriptor back to that address.
+ */
+static int mdp5_crtc_atomic_set_property(struct drm_crtc *crtc,
+		struct drm_crtc_state *state,
+		struct drm_property *property, uint64_t val)
+{
+	struct mdp5_kms *mdp5_kms = get_kms(crtc);
+	struct mdp5_crtc_state *mdp5_cstate = to_mdp5_crtc_state(state);
+	struct msm_drm_private *priv = crtc->dev->dev_private;
+
+	if (property == mdp5_kms->prop_output_fence)
+		return msm_display_fence_request(priv,
+						 (void __user *)(uintptr_t)val);
+
+	if (property == mdp5_kms->prop_output_fence_offset) {
+		mdp5_cstate->output_fence_offset = val;
+		return 0;
+	}
+
+	return -EINVAL;
+}
+
+/*
+ * Read back the CAF fence properties.  The vendor HAL reads the value of
+ * every property it finds on the CRTC, a property which is not handled here
+ * makes the whole drmModeGetProperty() call fail.
+ */
+static int mdp5_crtc_atomic_get_property(struct drm_crtc *crtc,
+		const struct drm_crtc_state *state,
+		struct drm_property *property, uint64_t *val)
+{
+	struct mdp5_kms *mdp5_kms = get_kms(crtc);
+	const struct mdp5_crtc_state *mdp5_cstate = to_mdp5_crtc_state(state);
+
+	if (property == mdp5_kms->prop_output_fence) {
+		/* the CAF driver reports the fence property as volatile */
+		*val = ~0ULL;
+		return 0;
+	}
+
+	if (property == mdp5_kms->prop_output_fence_offset) {
+		*val = mdp5_cstate->output_fence_offset;
+		return 0;
+	}
+
+	return -EINVAL;
+}
+
 static const struct drm_crtc_funcs mdp5_crtc_no_lm_cursor_funcs = {
 	.set_config = drm_atomic_helper_set_config,
 	.page_flip = drm_atomic_helper_page_flip,
 	.reset = mdp5_crtc_reset,
+	.atomic_set_property = mdp5_crtc_atomic_set_property,
+	.atomic_get_property = mdp5_crtc_atomic_get_property,
 	.atomic_duplicate_state = mdp5_crtc_duplicate_state,
 	.atomic_destroy_state = mdp5_crtc_destroy_state,
 	.atomic_print_state = mdp5_crtc_atomic_print_state,
@@ -1160,6 +1241,8 @@ static const struct drm_crtc_funcs mdp5_crtc_funcs = {
 	.set_config = drm_atomic_helper_set_config,
 	.page_flip = drm_atomic_helper_page_flip,
 	.reset = mdp5_crtc_reset,
+	.atomic_set_property = mdp5_crtc_atomic_set_property,
+	.atomic_get_property = mdp5_crtc_atomic_get_property,
 	.atomic_duplicate_state = mdp5_crtc_duplicate_state,
 	.atomic_destroy_state = mdp5_crtc_destroy_state,
 	.cursor_set = mdp5_crtc_cursor_set,
@@ -1191,6 +1274,8 @@ static void mdp5_crtc_vblank_irq(struct mdp_irq *irq, uint32_t irqstatus)
 	mdp_irq_unregister(&get_kms(crtc)->base, &mdp5_crtc->vblank);
 
 	pending = atomic_xchg(&mdp5_crtc->pending, 0);
+	WHY_MDP5_TRACE("vblank_irq crtc=%s pending=%#x event=%px status=%#x\n",
+		       crtc->name, pending, mdp5_crtc->event, irqstatus);
 
 	if (pending & PENDING_FLIP) {
 		complete_flip(crtc, NULL);
@@ -1224,9 +1309,11 @@ static void mdp5_crtc_wait_for_pp_done(struct drm_crtc *crtc)
 
 	ret = wait_for_completion_timeout(&mdp5_crtc->pp_completion,
 						msecs_to_jiffies(50));
-	if (ret == 0)
+	if (ret == 0) {
+		WHY_MDP5_TRACE("wait_pp_done timeout crtc=%s\n", crtc->name);
 		dev_warn_ratelimited(dev->dev, "pp done time out, lm=%d\n",
 				     mdp5_cstate->pipeline.mixer->lm);
+	}
 }
 
 static void mdp5_crtc_wait_for_flush_done(struct drm_crtc *crtc)
@@ -1249,8 +1336,12 @@ static void mdp5_crtc_wait_for_flush_done(struct drm_crtc *crtc)
 		((mdp5_ctl_get_commit_status(ctl) &
 		mdp5_crtc->flushed_mask) == 0),
 		msecs_to_jiffies(50));
-	if (ret <= 0)
+	if (ret <= 0) {
+		WHY_MDP5_TRACE("wait_flush_done timeout crtc=%s mask=%#x status=%#x\n",
+			       crtc->name, mdp5_crtc->flushed_mask,
+			       mdp5_ctl_get_commit_status(ctl));
 		dev_warn(dev->dev, "vblank time out, crtc=%d\n", mdp5_crtc->id);
+	}
 
 	mdp5_crtc->flushed_mask = 0;
 
@@ -1321,6 +1412,7 @@ void mdp5_crtc_wait_for_commit_done(struct drm_crtc *crtc)
 /* capabilities blob parsed by the SDM display HAL (libsdedrm) */
 static void mdp5_crtc_create_capabilities(struct drm_crtc *crtc)
 {
+	struct mdp5_kms *mdp5_kms = get_kms(crtc);
 	struct drm_device *dev = crtc->dev;
 	struct drm_property_blob *blob;
 	struct drm_property *prop;
@@ -1329,23 +1421,62 @@ static void mdp5_crtc_create_capabilities(struct drm_crtc *crtc)
 		"has_src_split=0\n"
 		"qseed_type=2\n";
 
-	blob = drm_property_create_blob(dev, sizeof(caps), caps);
-	if (IS_ERR(blob)) {
-		DRM_ERROR("failed to create crtc capabilities blob: %ld\n",
-			  PTR_ERR(blob));
-		return;
+	/* Shared property (same "capabilities" ID as the planes). */
+	if (!mdp5_kms->prop_capabilities) {
+		prop = drm_property_create(dev,
+				DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB,
+				"capabilities", 0);
+		if (!prop) {
+			DRM_ERROR("failed to create crtc capabilities property\n");
+			return;
+		}
+		mdp5_kms->prop_capabilities = prop;
 	}
 
-	prop = drm_property_create(dev,
-			DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB,
-			"capabilities", 0);
-	if (!prop) {
-		DRM_ERROR("failed to create crtc capabilities property\n");
-		drm_property_blob_put(blob);
-		return;
+	if (!mdp5_kms->crtc_caps_blob_id) {
+		blob = drm_property_create_blob(dev, sizeof(caps), caps);
+		if (IS_ERR(blob)) {
+			DRM_ERROR("failed to create crtc capabilities blob: %ld\n",
+				  PTR_ERR(blob));
+			return;
+		}
+		/* keep blob reference alive for userspace to read it */
+		mdp5_kms->crtc_caps_blob_id = blob->base.id;
 	}
 
-	drm_object_attach_property(&crtc->base, prop, blob->base.id);
+	drm_object_attach_property(&crtc->base, mdp5_kms->prop_capabilities,
+				   mdp5_kms->crtc_caps_blob_id);
+}
+
+/*
+ * Install the CAF fence properties on the CRTC.
+ */
+static void mdp5_crtc_create_fence_properties(struct drm_crtc *crtc)
+{
+	struct mdp5_kms *mdp5_kms = get_kms(crtc);
+	struct drm_device *dev = crtc->dev;
+	struct drm_property *prop;
+
+	if (!mdp5_kms->prop_output_fence) {
+		prop = drm_property_create_range(dev, DRM_MODE_PROP_ATOMIC,
+				"output_fence", 0, (u64)~0ULL);
+		if (prop)
+			mdp5_kms->prop_output_fence = prop;
+	}
+	if (mdp5_kms->prop_output_fence)
+		drm_object_attach_property(&crtc->base,
+					   mdp5_kms->prop_output_fence, 0);
+
+	if (!mdp5_kms->prop_output_fence_offset) {
+		prop = drm_property_create_range(dev, DRM_MODE_PROP_ATOMIC,
+				"output_fence_offset", 0, 1);
+		if (prop)
+			mdp5_kms->prop_output_fence_offset = prop;
+	}
+	if (mdp5_kms->prop_output_fence_offset)
+		drm_object_attach_property(&crtc->base,
+					   mdp5_kms->prop_output_fence_offset,
+					   0);
 }
 
 struct drm_crtc *mdp5_crtc_init(struct drm_device *dev,
@@ -1388,6 +1519,8 @@ struct drm_crtc *mdp5_crtc_init(struct drm_device *dev,
 	drm_crtc_helper_add(crtc, &mdp5_crtc_helper_funcs);
 
 	mdp5_crtc_create_capabilities(crtc);
+
+	mdp5_crtc_create_fence_properties(crtc);
 
 	return crtc;
 }

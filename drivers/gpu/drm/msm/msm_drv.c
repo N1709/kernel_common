@@ -13,6 +13,7 @@
 
 #include <drm/drm_drv.h>
 #include <drm/drm_file.h>
+#include <drm/drm_framebuffer.h>
 #include <drm/drm_ioctl.h>
 #include <drm/drm_of.h>
 
@@ -861,6 +862,47 @@ static int msm_ioctl_submitqueue_close(struct drm_device *dev, void *data,
 	return msm_submitqueue_remove(file->driver_priv, id);
 }
 
+/*
+ * whyred bring-up: Qualcomm SDM/SDE user space uses the downstream
+ * DRM_IOCTL_MSM_RMFB2 ioctl to release a framebuffer id without disabling
+ * planes or CRTCs that are still scanning it out.  Match the upstream
+ * CLOSEFB semantics: drop the user handle/list reference, leaving the
+ * framebuffer alive until the pipeline no longer uses it.
+ */
+static int msm_ioctl_rmfb2(struct drm_device *dev, void *data,
+			   struct drm_file *file_priv)
+{
+	struct drm_framebuffer *fb, *fbl;
+	u32 fb_id = *(u32 *)data;
+	bool found = false;
+
+	if (!drm_core_check_feature(dev, DRIVER_MODESET))
+		return -EOPNOTSUPP;
+
+	fb = drm_framebuffer_lookup(dev, file_priv, fb_id);
+	if (!fb)
+		return -ENOENT;
+
+	mutex_lock(&file_priv->fbs_lock);
+	list_for_each_entry(fbl, &file_priv->fbs, filp_head)
+		if (fb == fbl)
+			found = true;
+	if (found)
+		list_del_init(&fb->filp_head);
+	mutex_unlock(&file_priv->fbs_lock);
+
+	if (!found) {
+		drm_framebuffer_put(fb);
+		return -ENOENT;
+	}
+
+	/* drop the reference held by file_priv->fbs */
+	drm_framebuffer_put(fb);
+	/* drop the reference returned by drm_framebuffer_lookup() */
+	drm_framebuffer_put(fb);
+	return 0;
+}
+
 static const struct drm_ioctl_desc msm_ioctls[] = {
 	DRM_IOCTL_DEF_DRV(MSM_GET_PARAM,    msm_ioctl_get_param,    DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(MSM_SET_PARAM,    msm_ioctl_set_param,    DRM_RENDER_ALLOW),
@@ -874,6 +916,7 @@ static const struct drm_ioctl_desc msm_ioctls[] = {
 	DRM_IOCTL_DEF_DRV(MSM_SUBMITQUEUE_NEW,   msm_ioctl_submitqueue_new,   DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(MSM_SUBMITQUEUE_CLOSE, msm_ioctl_submitqueue_close, DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(MSM_SUBMITQUEUE_QUERY, msm_ioctl_submitqueue_query, DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(MSM_RMFB2, msm_ioctl_rmfb2, 0),
 };
 
 static void msm_show_fdinfo(struct drm_printer *p, struct drm_file *file)
@@ -1055,6 +1098,11 @@ static int msm_drm_bind(struct device *dev)
 
 static void msm_drm_unbind(struct device *dev)
 {
+	struct msm_drm_private *priv = dev_get_drvdata(dev);
+
+	if (priv)
+		msm_display_fence_ctx_fini(&priv->fence_ctx);
+
 	msm_drm_uninit(dev);
 }
 
@@ -1077,6 +1125,7 @@ int msm_drv_probe(struct device *master_dev,
 
 	priv->kms = kms;
 	priv->kms_init = kms_init;
+	msm_display_fence_ctx_init(&priv->fence_ctx);
 	dev_set_drvdata(master_dev, priv);
 
 	/* Add mdp components if we have KMS. */

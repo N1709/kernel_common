@@ -301,8 +301,11 @@ int drm_gem_prime_fd_to_handle(struct drm_device *dev,
 	int ret;
 
 	dma_buf = dma_buf_get(prime_fd);
-	if (IS_ERR(dma_buf))
+	if (IS_ERR(dma_buf)) {
+		pr_warn_ratelimited("whyred prime: dma_buf_get fd=%d failed err=%ld\n",
+				    prime_fd, PTR_ERR(dma_buf));
 		return PTR_ERR(dma_buf);
+	}
 
 	mutex_lock(&file_priv->prime.lock);
 
@@ -319,6 +322,8 @@ int drm_gem_prime_fd_to_handle(struct drm_device *dev,
 		obj = drm_gem_prime_import(dev, dma_buf);
 	if (IS_ERR(obj)) {
 		ret = PTR_ERR(obj);
+		pr_warn_ratelimited("whyred prime: import fd=%d failed err=%d\n",
+				    prime_fd, ret);
 		goto out_unlock;
 	}
 

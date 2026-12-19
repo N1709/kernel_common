@@ -646,6 +646,12 @@ source "drivers/misc/pvpanic/Kconfig"
 source "drivers/misc/mchp_pci1xxxx/Kconfig"
 source "drivers/misc/keba/Kconfig"
 endmenu
+config QSEECOM
+	tristate "QTI Secure Execution Communicator driver"
+	depends on QCOM_SCM
+	help
+	  CAF QSEECOM driver (port for whyred 6.12).
+
 config QCOM_QSEECOM_STUB
 	tristate "Qualcomm QSEECOM stub (bring-up /dev/qseecom)"
 	help
