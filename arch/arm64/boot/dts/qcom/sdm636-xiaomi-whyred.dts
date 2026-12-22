@@ -29,6 +29,7 @@
 
 	aliases {
 		serial0 = &blsp1_uart2;
+		spi7 = &blsp2_spi3;
 	};
 
 	chosen {
