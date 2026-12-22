@@ -1333,7 +1333,12 @@ static int map_create(union bpf_attr *attr)
 	case BPF_MAP_TYPE_STRUCT_OPS:
 	case BPF_MAP_TYPE_CPUMAP:
 	case BPF_MAP_TYPE_ARENA:
-		if (!bpf_token_capable(token, CAP_BPF))
+		/*
+		 * CAP_NET_ADMIN used to be enough for these map types, and
+		 * Android's netd only has CAP_NET_ADMIN.
+		 */
+		if (!bpf_token_capable(token, CAP_BPF) &&
+		    !bpf_token_capable(token, CAP_NET_ADMIN))
 			goto put_token;
 		break;
 	case BPF_MAP_TYPE_SOCKMAP:
@@ -2695,13 +2700,20 @@ static int bpf_prog_load(union bpf_attr *attr, bpfptr_t uattr, u32 uattr_size)
 		goto put_token;
 
 	if (attr->insn_cnt == 0 ||
-	    attr->insn_cnt > (bpf_cap ? BPF_COMPLEXITY_LIMIT_INSNS : BPF_MAXINSNS)) {
+	    attr->insn_cnt > ((bpf_cap || is_net_admin_prog_type(type)) ?
+			       BPF_COMPLEXITY_LIMIT_INSNS : BPF_MAXINSNS)) {
 		err = -E2BIG;
 		goto put_token;
 	}
+	/*
+	 * Android's netd has CAP_NET_ADMIN but no CAP_BPF, and needs to load
+	 * the SCHED_CLS/SCHED_ACT/NETFILTER programs its traffic controller
+	 * is built from.  Those types are guarded by the CAP_NET_ADMIN check
+	 * below, so treat them as privileged here as well.
+	 */
 	if (type != BPF_PROG_TYPE_SOCKET_FILTER &&
 	    type != BPF_PROG_TYPE_CGROUP_SKB &&
-	    !bpf_cap)
+	    !bpf_cap && !is_net_admin_prog_type(type))
 		goto put_token;
 
 	if (is_net_admin_prog_type(type) && !bpf_token_capable(token, CAP_NET_ADMIN))
