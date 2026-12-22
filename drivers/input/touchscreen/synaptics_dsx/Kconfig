@@ -1,0 +1,16 @@
+#
+# Synaptics DSX touchscreen driver configuration
+#
+menuconfig SYNAPTICS_DSX
+	bool "Synaptics DSX touchscreen"
+	depends on I2C
+	help
+	  Say Y here if you have a Synaptics DSX (RMI4) touchscreen
+	  connected to an I2C bus.
+
+	  The driver is a port of the Qualcomm CAF implementation of the
+	  Synaptics DSX driver and is built in only.  It is used by the
+	  Xiaomi Redmi Note 5 Pro (whyred), which has a Synaptics DSX
+	  touchscreen at I2C address 0x20.
+
+	  If unsure, say N.
