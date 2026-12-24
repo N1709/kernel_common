@@ -209,13 +209,28 @@
 		interrupt-parent = <&tlmm>;
 		interrupts = <67 IRQ_TYPE_LEVEL_LOW>;
 
-		reset-gpios = <&tlmm 66 GPIO_ACTIVE_LOW>;
 		vcc-i2c-supply = <&vreg_l11a_1p8>;
+
+		/*
+		 * The CAF driver reads the interrupt and reset pins from these
+		 * properties, not from the generic reset-gpios binding.
+		 */
+		synaptics,irq-gpio = <&tlmm 67 IRQ_TYPE_LEVEL_LOW>;
+		synaptics,irq-on-state = <0>;
+
+		synaptics,reset-gpio = <&tlmm 66 GPIO_ACTIVE_LOW>;
+		synaptics,reset-on-state = <0>;
+		synaptics,reset-active-ms = <20>;
+		synaptics,reset-delay-ms = <200>;
+
+		synaptics,power-delay-ms = <200>;
+		synaptics,ub-i2c-addr = <0x2c>;
+		synaptics,cap-button-codes = <0x8b 0xac 0x9e>;
 
 		pinctrl-names = "default";
 		pinctrl-0 = <&ts_pins_active>;
 
-		status = "disabled";
+		status = "okay";
 	};
 };
 
