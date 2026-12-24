@@ -1483,18 +1483,26 @@
 			reg = <0x05000000 0x40000>;
 			reg-names = "kgsl_3d0_reg_memory";
 
-			clocks = <&gcc GCC_GPU_CFG_AHB_CLK>,
+			/*
+			 * The CAF KGSL driver looks these clocks up by name
+			 * (drivers/gpu/msm/kgsl_pwrctrl.c), so they have to carry
+			 * the CAF names, not the upstream ones.  With the upstream
+			 * names the driver found no clock at all, the GPU never
+			 * executed a command and every GL client hung on its
+			 * fence.
+			 */
+			clocks = <&gpucc GFX3D_CLK>,
+				<&gcc GCC_GPU_CFG_AHB_CLK>,
 				<&gpucc RBBMTIMER_CLK>,
 				<&gcc GCC_BIMC_GFX_CLK>,
 				<&gcc GCC_GPU_BIMC_GFX_CLK>,
-				<&gpucc RBCPR_CLK>,
-				<&gpucc GFX3D_CLK>;
-			clock-names = "iface",
-				"rbbmtimer",
-				"mem",
-				"mem_iface",
-				"rbcpr",
-				"core";
+				<&gpucc RBCPR_CLK>;
+			clock-names = "core_clk",
+				"iface_clk",
+				"rbbmtimer_clk",
+				"mem_clk",
+				"alt_mem_iface_clk",
+				"rbcpr_clk";
 
 			interrupts = <GIC_SPI 300 IRQ_TYPE_LEVEL_HIGH>;
 			iommus = <&adreno_smmu 0>;
